@@ -21,6 +21,7 @@ import {
   type BriefSectionKey,
   type SectionRegenDeps,
 } from './regenerate';
+import { classifyRunOutcome } from './run-outcome';
 import type { Detection, NewsItem, PageSignals } from './types';
 
 const signals: PageSignals = {
@@ -330,6 +331,92 @@ describe('regenerateAllSections (batch regenerate, one brief)', () => {
     );
     expect(estimateBatchRegeneration(signals, detections, news)).toBe(sum);
     expect(estimateBatchRegeneration(signals, detections, news)).toBeGreaterThan(0);
+  });
+});
+
+describe('ref-resolution parity across generation paths (inc-040)', () => {
+  const BAD_RISKS = JSON.stringify({
+    risks: [{ point: 'New risk.', sourceRefs: [9], stackRefs: [], basis: 'inference' }],
+  });
+  const BAD_RISK_BRIEF: Brief = {
+    ...structuredClone(EXISTING),
+    risks: [{ point: 'New risk.', sourceRefs: [9], stackRefs: [], basis: 'inference' }],
+  };
+  const DETAIL = 'Risks cite headline index(es) 9 but only 1 headline(s) were provided.';
+
+  it('classification path: the unresolvable-ref brief is partial / unresolved-refs', () => {
+    expect(
+      classifyRunOutcome({ brief: BAD_RISK_BRIEF, newsCount: news.length, detectionsCount: detections.length }),
+    ).toEqual({ status: 'partial', reason: 'unresolved-refs', detail: DETAIL });
+  });
+
+  it('per-section path: the same response is rejected under the same name, brief unchanged', async () => {
+    const snapshot = structuredClone(EXISTING);
+    const fetchFn = mockAnthropic([{ text: BAD_RISKS }, { text: BAD_RISKS }]);
+    await expect(
+      regenerateBriefSection('key', 'model', EXISTING, 'risks', signals, detections, news),
+    ).rejects.toThrow(`unresolved-refs: ${DETAIL}`);
+    expect(fetchFn).toHaveBeenCalledTimes(2);
+    expect(EXISTING).toEqual(snapshot);
+  });
+
+  it('batch path: the same failure surfaces under the same name, wrapped with its section', async () => {
+    mockAnthropic([
+      { text: SECTION_RESPONSES.overview },
+      { text: SECTION_RESPONSES.talkingPoints },
+      { text: BAD_RISKS },
+      { text: BAD_RISKS },
+    ]);
+    await expect(
+      regenerateAllSections('key', 'model', EXISTING, signals, detections, news),
+    ).rejects.toThrow(`Batch regeneration failed at section 'risks': unresolved-refs: ${DETAIL}`);
+  });
+
+  it('overview parity: overviewRefs fail as unresolved-overview-refs on both paths', async () => {
+    const badOverview = JSON.stringify({
+      overview: 'New overview.',
+      overviewRefs: [9],
+      overviewStackRefs: [],
+      overviewBasis: 'site',
+    });
+    mockAnthropic([{ text: badOverview }, { text: badOverview }]);
+    await expect(
+      regenerateBriefSection('key', 'model', EXISTING, 'overview', signals, detections, news),
+    ).rejects.toThrow(
+      'unresolved-overview-refs: Overview cites headline index(es) 9 but only 1 headline(s) were provided.',
+    );
+    expect(
+      classifyRunOutcome({
+        brief: { ...structuredClone(EXISTING), overviewRefs: [9] },
+        newsCount: news.length,
+        detectionsCount: detections.length,
+      }),
+    ).toEqual({
+      status: 'partial',
+      reason: 'unresolved-overview-refs',
+      detail: 'Overview cites headline index(es) 9 but only 1 headline(s) were provided.',
+    });
+  });
+
+  it('valid fixture: resolvable refs are accepted identically on both paths', async () => {
+    mockAnthropic([{ text: SECTION_RESPONSES.risks }]);
+    const { brief } = await regenerateBriefSection(
+      'key',
+      'model',
+      EXISTING,
+      'risks',
+      signals,
+      detections,
+      news,
+    );
+    expect(brief.risks[0].point).toBe('New risk.');
+    expect(
+      classifyRunOutcome({ brief: EXISTING, newsCount: news.length, detectionsCount: detections.length }),
+    ).toEqual({
+      status: 'ok',
+      reason: 'success',
+      detail: 'Brief produced, complete, and fully grounded.',
+    });
   });
 });
 

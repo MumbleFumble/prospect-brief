@@ -14,6 +14,7 @@ import { domainFor } from './cache';
 import { diffAgainstSavedBrief } from './diff';
 import type { HiringSignals } from './hiring';
 import { companyQueryFor } from './news';
+import { findSectionRefFailure } from './run-outcome';
 import type { SavedBrief } from './saved';
 import type { SellerProfile, Settings } from './settings';
 import type { BriefResponse, Detection, NewsItem, PageSignals } from './types';
@@ -295,6 +296,29 @@ export interface SectionRegeneration {
  * full generation; a still-invalid response throws with the
  * named failures and produces no brief.
  */
+/**
+ * The refs a validated section response carries, in the shape
+ * the shared resolution rule consumes: for the overview, its
+ * overviewRefs/overviewStackRefs; for an item section, every
+ * item's sourceRefs and stackRefs flattened in item order.
+ */
+function sectionRefsOf(
+  section: BriefSectionKey,
+  value: Record<string, unknown>,
+): { sourceRefs: number[]; stackRefs: number[] } {
+  if (section === 'overview') {
+    return {
+      sourceRefs: (value.overviewRefs as number[] | undefined) ?? [],
+      stackRefs: (value.overviewStackRefs as number[] | undefined) ?? [],
+    };
+  }
+  const items = (value[section] as Array<{ sourceRefs: number[]; stackRefs?: number[] }>) ?? [];
+  return {
+    sourceRefs: items.flatMap((i) => i.sourceRefs),
+    stackRefs: items.flatMap((i) => i.stackRefs ?? []),
+  };
+}
+
 export async function regenerateBriefSection(
   apiKey: string,
   model: string,
@@ -327,6 +351,23 @@ export async function regenerateBriefSection(
       const validation = validateSectionResponse(section, text);
       if (!validation.valid || !validation.value) {
         throw new Error(`Invalid section response: ${validation.failures.join(', ')}`);
+      }
+      // Ref-resolution parity (inc-040): the regenerated
+      // section's refs must resolve against the SAME counts the
+      // classification path checks, under the SAME rule
+      // (findSectionRefFailure in run-outcome.ts). A section
+      // citing a headline/detection that does not exist is
+      // rejected under the shared failure name — retried once
+      // like a schema-invalid response, then thrown; the brief
+      // being regenerated is left unchanged.
+      const refFailure = findSectionRefFailure(
+        section,
+        sectionRefsOf(section, validation.value),
+        news.length,
+        detections.length,
+      );
+      if (refFailure) {
+        throw new Error(`${refFailure.reason}: ${refFailure.detail}`);
       }
       const next = structuredClone(existing);
       Object.assign(next, validation.value);
