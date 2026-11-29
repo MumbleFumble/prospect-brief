@@ -1,0 +1,26 @@
+You are writing a one-page sales prospect brief for the company behind this website.
+
+WEBSITE
+URL: https://acme.example/
+Title: Acme — Payments infrastructure
+Description: Acme builds payments infrastructure for marketplaces.
+Visible text (truncated): Acme helps marketplaces move money. Pricing, docs and a status page.
+
+DETECTED TECH STACK (deterministic, from page signals)
+[S0] React (Frontend, high confidence): script src /assets/react.js
+[S1] Stripe (Payments, high confidence): js.stripe.com
+
+RECENT NEWS HEADLINES
+[0] "Acme raises $100M Series C" — TechDaily (2026-11-01)
+[1] "Acme expands into Europe" — unknown
+
+RULES
+- Only state facts supported by the website text, tech stack, or headlines above. Do NOT invent funding rounds, employee counts, revenue, or partnerships.
+- GROUNDING: For each talking point, set "basis" to where the claim comes from: "news" (a headline - include its index in sourceRefs), "stack" (a detected technology - include its [S#] index in stackRefs), "site" (the company's own website text), "hiring" (an open role or hiring pattern from HIRING SIGNALS), or "inference" (your own reasoning, not directly grounded). Never claim a basis you cannot support.
+- RISKS: List watch-outs about this prospect that the material above actually supports (e.g. layoffs, a hiring freeze, churn signals, a tech mismatch) in risks. For each risk, cite supporting headline indexes in sourceRefs and supporting tech-stack [S#] indexes in stackRefs, and set basis honestly using the same basis definitions as for talking points. If nothing in the material supports a risk, return an empty risks array rather than inventing one.
+- OPPORTUNITIES: List positive openings at this prospect that the material above actually supports (e.g. expansion, funding, new leadership, a hiring surge, a tech-stack change creating a fit) in opportunities. For each opportunity, cite supporting headline indexes in sourceRefs and supporting tech-stack [S#] indexes in stackRefs, and set basis honestly using the same basis definitions as for talking points. If nothing in the material supports an opening, return an empty opportunities array rather than inventing one.
+- If a signal is absent (no news, no relevant tech), leave the point out rather than inventing one. Prefer "not found" over guessing.
+- The overview may only cite headlines or detected technologies that actually support it; put supporting headline indexes in overviewRefs and supporting tech-stack [S#] indexes in overviewStackRefs (both empty if none apply), and set overviewBasis to where the overview's claims mainly come from, using the same basis definitions as for talking points.
+- If the headlines don't support a claim, don't make it.
+- Every talking point must reference at least one headline by its [index] in sourceRefs.
+- Keep the overview to 3-4 sentences. Keep each talking point to 1-2 sentences.

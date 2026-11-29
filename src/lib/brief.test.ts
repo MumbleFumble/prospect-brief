@@ -10,6 +10,7 @@ import {
   generateBriefWithSignals,
   validateBriefResponse,
 } from './brief';
+import { briefModeOf, briefModeTableVersionOf } from './modes';
 import type { PageSignals } from './types';
 
 describe('BriefSchema', () => {
@@ -663,6 +664,33 @@ describe('generateBriefWithSignals', () => {
     ]);
     const brief = await generateBrief('key', 'model', signals, [], []);
     expect(brief.schemaVersion).toBe(2);
+  });
+
+  it('stamps the producing mode on new briefs (inc-041): standard by default', async () => {
+    mockAnthropic([{ text: validText }]);
+    const { brief } = await generateBriefWithSignals('key', 'model', signals, [], []);
+    expect(briefModeOf(brief)).toBe('standard');
+    expect(briefModeTableVersionOf(brief)).toBe(1);
+    expect(brief.schemaVersion).toBe(2);
+  });
+
+  it('stamps a non-default mode and builds its prompt from the mode table', async () => {
+    const fetchFn = mockAnthropic([{ text: validText }]);
+    const { brief } = await generateBriefWithSignals(
+      'key',
+      'model',
+      signals,
+      [],
+      [],
+      null,
+      null,
+      'executive',
+    );
+    expect(briefModeOf(brief)).toBe('executive');
+    const body = JSON.parse(
+      (fetchFn.mock.calls[0] as unknown as [string, { body: string }])[1].body,
+    ) as { messages: Array<{ content: string }> };
+    expect(body.messages[0].content).toContain('FRAMING\nWrite for a busy executive reader');
   });
 });
 

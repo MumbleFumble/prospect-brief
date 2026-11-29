@@ -1,0 +1,44 @@
+You are writing a one-page sales prospect brief for the company behind this website.
+
+WEBSITE
+URL: https://acme.example/
+Title: Acme — Payments infrastructure
+Description: Acme builds payments infrastructure for marketplaces.
+Visible text (truncated): Acme helps marketplaces move money. Pricing, docs and a status page.
+
+DETECTED TECH STACK (deterministic, from page signals)
+[S0] React (Frontend, high confidence): script src /assets/react.js
+[S1] Stripe (Payments, high confidence): js.stripe.com
+
+RECENT NEWS HEADLINES
+[0] "Acme raises $100M Series C" — TechDaily (2026-11-01)
+[1] "Acme expands into Europe" — unknown
+
+HIRING SIGNALS (from the company's public job board, greenhouse)
+Open roles: 12
+Top departments: Engineering (7), Sales (3)
+Sample roles:
+- Senior Backend Engineer (Engineering) - Remote
+- Account Executive (Sales)
+
+SELLER CONTEXT (the rep using this tool)
+What they sell: Usage-based billing software
+Ideal customer: Fintechs processing over $10M a year
+Value props:
+1. Cuts billing ops time
+2. Handles marketplace splits
+
+FRAMING
+Write for a busy executive reader: lead with the commercial takeaway, keep every section tight, and prefer the few strongest points over exhaustive coverage.
+Length budget (share of the brief's fixed length): overview 30%, talking points 30%, risks 15%, opportunities 25%.
+
+RULES
+- Only state facts supported by the website text, tech stack, or headlines above. Do NOT invent funding rounds, employee counts, revenue, or partnerships.
+- The overview may only cite headlines or detected technologies that actually support it; put supporting headline indexes in overviewRefs and supporting tech-stack [S#] indexes in overviewStackRefs (both empty if none apply), and set overviewBasis to where the overview's claims mainly come from, using the same basis definitions as for talking points. Open with the commercial takeaway in the first sentence.
+- OPPORTUNITIES: List positive openings at this prospect that the material above actually supports (e.g. expansion, funding, new leadership, a hiring surge, a tech-stack change creating a fit) in opportunities. For each opportunity, cite supporting headline indexes in sourceRefs and supporting tech-stack [S#] indexes in stackRefs, and set basis honestly using the same basis definitions as for talking points. If nothing in the material supports an opening, return an empty opportunities array rather than inventing one. Lead with the opening most likely to start a conversation.
+- RISKS: List watch-outs about this prospect that the material above actually supports (e.g. layoffs, a hiring freeze, churn signals, a tech mismatch) in risks. For each risk, cite supporting headline indexes in sourceRefs and supporting tech-stack [S#] indexes in stackRefs, and set basis honestly using the same basis definitions as for talking points. If nothing in the material supports a risk, return an empty risks array rather than inventing one. Name only the most material watch-out, if one is supported.
+- If a signal is absent (no news, no relevant tech), leave the point out rather than inventing one. Prefer "not found" over guessing.
+- GROUNDING: For each talking point, set "basis" to where the claim comes from: "news" (a headline - include its index in sourceRefs), "stack" (a detected technology - include its [S#] index in stackRefs), "site" (the company's own website text), "hiring" (an open role or hiring pattern from HIRING SIGNALS), or "inference" (your own reasoning, not directly grounded). Never claim a basis you cannot support. Keep to the three strongest points.
+- If the headlines don't support a claim, don't make it.
+- Every talking point must connect one of the seller's value props to a specific observed signal (tech stack item, headline, or site fact). Lead with the prospect's situation, then the relevant value prop.
+- Keep the overview to 3-4 sentences. Keep each talking point to 1-2 sentences.
