@@ -16,6 +16,8 @@ import {
   type AccountRecord,
   type AccountStatus,
 } from '../../lib/accounts';
+import { freshnessVerdict, staleAccounts } from '../../lib/freshness';
+import { DEFAULT_BRIEF_MODE, briefModeOf, type BriefModeId } from '../../lib/modes';
 import { STANDARD_PERSONAS, suggestPersonas } from '../../lib/personas';
 import { pendingWatchEvents } from '../../lib/watch';
 import { sequenceToTouches } from '../../lib/sequences';
@@ -274,6 +276,11 @@ function AccountCard({
         </ul>
       )}
       {account.brief && <p>{account.brief.overview}</p>}
+      {account.brief && snap && freshnessVerdict(account.brief, snap) === 'stale' && (
+        <p>
+          <small>Signals changed since this brief was generated.</small>
+        </p>
+      )}
       <p className="no-print">
         <textarea
           aria-label={`Notes for ${account.company}`}
@@ -329,7 +336,13 @@ function AccountCard({
   );
 }
 
-function BatchSection({ onBatchDone }: { onBatchDone: () => Promise<void> }) {
+function BatchSection({
+  onBatchDone,
+  accounts,
+}: {
+  onBatchDone: () => Promise<void>;
+  accounts: AccountRecord[];
+}) {
   const [text, setText] = useState('');
   const [model, setModel] = useState('claude-sonnet-4-5');
   const [state, setState] = useState<BatchState | null>(null);
@@ -341,6 +354,11 @@ function BatchSection({ onBatchDone }: { onBatchDone: () => Promise<void> }) {
   const domains = parseDomainList(text).slice(0, MAX_BATCH);
   const estimate = estimateBatchCost(domains.length, model);
   const progress = state ? batchProgress(state) : null;
+  // Regenerate-all-stale (inc-045): the stale set comes from
+  // the pure seam; the estimate counts stale accounts only and
+  // is shown before any spend, like the batch estimate above.
+  const stale = staleAccounts(accounts);
+  const staleEstimate = estimateBatchCost(stale.length, model);
 
   const loadSummary = useCallback(async () => {
     const res = (await chrome.runtime.sendMessage({ type: 'GET_RUN_SUMMARY' })) as {
@@ -391,6 +409,24 @@ function BatchSection({ onBatchDone }: { onBatchDone: () => Promise<void> }) {
       setState(res.state ?? null);
       setText('');
     }
+  }
+
+  async function startStale() {
+    setError(null);
+    // FULL generation per stale account, each keeping its
+    // brief's stored mode (legacy counts as standard) — the
+    // modes ride in the batch state to the generation call.
+    const modes: Record<string, BriefModeId> = {};
+    for (const account of stale) {
+      modes[account.domain] = briefModeOf(account.brief!) ?? DEFAULT_BRIEF_MODE;
+    }
+    const res = (await chrome.runtime.sendMessage({
+      type: 'START_BATCH',
+      domains: stale.map((a) => a.domain),
+      modes,
+    })) as { ok: boolean; error?: string; state?: BatchState };
+    if (!res.ok) setError(res.error ?? 'Could not start the batch.');
+    else setState(res.state ?? null);
   }
 
   async function cancel() {
@@ -463,6 +499,23 @@ function BatchSection({ onBatchDone }: { onBatchDone: () => Promise<void> }) {
           Start batch
         </button>
       </p>
+      {stale.length > 0 && (
+        <>
+          <p>
+            <small>
+              {stale.length} saved brief{stale.length === 1 ? '' : 's'} with changed signals ·
+              estimated cost ${staleEstimate.estUsd.toFixed(2)} on your API key (range $
+              {staleEstimate.lowUsd.toFixed(2)}–${staleEstimate.highUsd.toFixed(2)})
+              {staleEstimate.pricingKnown ? '' : ' · approximate pricing'}
+            </small>
+          </p>
+          <p className="no-print">
+            <button onClick={() => void startStale()} disabled={progress?.active}>
+              Regenerate {stale.length} stale brief{stale.length === 1 ? '' : 's'}
+            </button>
+          </p>
+        </>
+      )}
       {error && (
         <p role="alert">
           <small>{error}</small>
@@ -681,7 +734,7 @@ export default function AccountsView({
           Back to current page
         </button>
       </p>
-      <BatchSection onBatchDone={reload} />
+      <BatchSection onBatchDone={reload} accounts={accounts} />
       {accounts.length === 0 && (
         <p>No accounts yet. Generate a brief and the account is stored automatically.</p>
       )}

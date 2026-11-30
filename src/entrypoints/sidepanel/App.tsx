@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { groupByCategory } from '../../detection/engine';
 import type { Brief } from '../../lib/brief';
+import { freshnessVerdict } from '../../lib/freshness';
 import {
   BRIEF_MODES,
   DEFAULT_BRIEF_MODE,
@@ -553,6 +554,7 @@ function BriefSection({
   onRegenerateAll,
   pickerMode,
   onPickerModeChange,
+  hiring,
 }: {
   status: BriefStatus;
   news: NewsItem[];
@@ -566,6 +568,7 @@ function BriefSection({
   onRegenerateAll: () => void;
   pickerMode: BriefModeId;
   onPickerModeChange: (mode: BriefModeId) => void;
+  hiring: HiringSignals | null;
 }) {
   return (
     <section>
@@ -612,6 +615,9 @@ function BriefSection({
           <p className="hint">
             Mode: {getBriefMode(briefModeOf(status.brief) ?? DEFAULT_BRIEF_MODE).label}
           </p>
+          {freshnessVerdict(status.brief, { detections, news, hiring }) === 'stale' && (
+            <p className="hint">Signals changed since this brief was generated.</p>
+          )}
           {status.changes != null && <BriefChanges changes={status.changes} />}
           <p>{status.brief.overview}</p>
           {status.brief.overviewRefs?.length > 0 && (
@@ -1047,6 +1053,7 @@ export default function App() {
               onRegenerateAll={regenerateAll}
               pickerMode={pickerMode}
               onPickerModeChange={setPickerMode}
+              hiring={status.hiring}
             />
           )}
           {tab === 'signals' && (

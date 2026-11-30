@@ -1,5 +1,6 @@
 import type { PageSignals } from './types';
 import type { BriefGeneration } from './brief';
+import type { BriefModeId } from './modes';
 import { classifyRunOutcome, type RunOutcome } from './run-outcome';
 
 /**
@@ -230,6 +231,19 @@ export interface BatchState {
    * any other batch's. Absent on states written before step 5.
    */
   batchId?: string;
+  /**
+   * Per-domain brief modes for this batch (inc-045): set by
+   * regenerate-all-stale so each account's FULL generation
+   * keeps its brief's stored mode. Absent on ordinary batches
+   * (every domain generates standard). Persisted in the state
+   * record, so a resumed processor keeps the modes.
+   */
+  modes?: Record<string, BriefModeId>;
+}
+
+/** The mode a batch item's generation should run in, if the batch carries one. */
+export function batchModeFor(state: BatchState | null, domain: string): BriefModeId | undefined {
+  return state?.modes?.[domain];
 }
 
 const BATCH_KEY = 'batch:state';
@@ -259,12 +273,17 @@ export function newBatchId(): string {
 }
 
 /** Build the initial durable state for a new batch. */
-export function createBatchState(domains: string[], now: number): BatchState {
+export function createBatchState(
+  domains: string[],
+  now: number,
+  modes?: Record<string, BriefModeId>,
+): BatchState {
   return {
     items: domains.slice(0, MAX_BATCH).map((domain) => ({ domain, status: 'queued' as const })),
     createdAt: now,
     heartbeat: now,
     batchId: newBatchId(),
+    ...(modes ? { modes } : {}),
   };
 }
 

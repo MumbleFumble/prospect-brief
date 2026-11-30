@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  batchModeFor,
   estimateBatchCost,
   parseDomainList,
   signalsFromHtml,
@@ -11,7 +12,9 @@ import {
   type BatchQueueDeps,
   type BatchState,
 } from './batch';
-import { generateBriefWithSignals, type BriefGeneration } from './brief';
+import { generateBriefWithSignals, type Brief, type BriefGeneration } from './brief';
+import { freshnessVerdict } from './freshness';
+import { briefModeOf } from './modes';
 import { summarizeBatchRuns, type RunRecord } from './runs';
 import type { RunOutcome } from './run-outcome';
 import type { PageSignals } from './types';
@@ -458,5 +461,139 @@ describe('runBatchQueue (resumable batch queue)', () => {
     await runBatchQueue(h.deps());
     expect(h.stored).toBeNull();
     expect(h.researchCalls.size).toBe(0);
+  });
+});
+
+describe('regenerate-all-stale plumbing (inc-045)', () => {
+  it('createBatchState carries per-domain modes only when given; batchModeFor reads them', () => {
+    const withModes = createBatchState(['a.com', 'b.com'], 1, { 'a.com': 'executive' });
+    expect(withModes.modes).toEqual({ 'a.com': 'executive' });
+    expect(batchModeFor(withModes, 'a.com')).toBe('executive');
+    expect(batchModeFor(withModes, 'b.com')).toBeUndefined();
+    const plain = createBatchState(['a.com'], 1);
+    expect('modes' in plain).toBe(false);
+    expect(batchModeFor(plain, 'a.com')).toBeUndefined();
+    expect(batchModeFor(null, 'a.com')).toBeUndefined();
+  });
+
+  it('a stale batch regenerates FULLY in each stored mode, re-records freshness, and a failure does not abort the rest', async () => {
+    const validText = JSON.stringify({
+      overview: 'Example sells widgets.',
+      overviewRefs: [],
+      talkingPoints: [{ point: 'Ask about widgets.', sourceRefs: [] }],
+    });
+    let call = 0;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => {
+        call += 1;
+        if (call === 1) {
+          return {
+            ok: true,
+            json: async () => ({
+              content: [{ type: 'text', text: validText }],
+              stop_reason: 'end_turn',
+            }),
+            text: async (): Promise<string> => '',
+          };
+        }
+        return {
+          ok: false,
+          status: 500,
+          json: async () => ({}),
+          text: async (): Promise<string> => 'boom',
+        };
+      }),
+    );
+
+    const signalsFor = (domain: string): PageSignals => ({
+      dom: {
+        url: `https://${domain}/`,
+        title: 'Example',
+        metaDescription: null,
+        generator: null,
+        visibleText: 'We sell widgets.',
+        ogTags: {},
+        scriptSrcs: [],
+        linkHrefs: [],
+        cookieNames: [],
+      },
+      mainWorld: null,
+      collectedAt: 0,
+    });
+    const execDetections = [
+      { name: 'React', category: 'Frontend', confidence: 'high' as const, evidence: ['r'] },
+    ];
+    const execNews = [{ title: 'T', link: 'https://n.example/1', source: null, pubDate: null }];
+
+    let stored: BatchState | null = createBatchState(['exec.com', 'fail.com'], 1, {
+      'exec.com': 'executive',
+      'fail.com': 'standard',
+    });
+    const produced = new Map<string, Brief>();
+    const records: Array<{ domain: string; outcome: RunOutcome }> = [];
+    let tick = 100;
+    // Mirrors background.ts's production wiring: the mode is
+    // read from the persisted batch state per item and passed
+    // to the FULL generation (generateBriefWithSignals).
+    const deps: BatchQueueDeps = {
+      loadState: async () => (stored ? structuredClone(stored) : null),
+      saveState: async (s) => {
+        stored = structuredClone(s);
+      },
+      clearState: async () => {
+        stored = null;
+      },
+      research: async (domain) => {
+        const mode = batchModeFor(stored, domain);
+        const generation = await generateBriefWithSignals(
+          'key',
+          'model',
+          signalsFor(domain),
+          domain === 'exec.com' ? execDetections : [],
+          domain === 'exec.com' ? execNews : [],
+          null,
+          null,
+          mode,
+        );
+        produced.set(domain, generation.brief);
+        return classifyBatchGeneration(
+          generation,
+          domain === 'exec.com' ? execNews.length : 0,
+          domain === 'exec.com' ? execDetections.length : 0,
+        );
+      },
+      record: async (domain, outcome) => {
+        records.push({ domain, outcome });
+      },
+      findRecordedOutcome: async () => null,
+      now: () => ++tick,
+    };
+
+    await runBatchQueue(deps);
+
+    expect(stored).toBeNull();
+    expect(records.map((r) => [r.domain, r.outcome.status])).toEqual([
+      ['exec.com', 'ok'],
+      ['fail.com', 'failed'],
+    ]);
+    const execBrief = produced.get('exec.com');
+    expect(execBrief).toBeDefined();
+    // Kept its stored mode — not standard, not a picker mode.
+    expect(briefModeOf(execBrief!)).toBe('executive');
+    // Freshness re-recorded from the new generation's inputs:
+    // the verdict against those very inputs is 'fresh'.
+    expect(
+      freshnessVerdict(execBrief!, {
+        detections: execDetections,
+        news: execNews,
+        hiring: null,
+      }),
+    ).toBe('fresh');
+    expect(produced.has('fail.com')).toBe(false);
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
   });
 });

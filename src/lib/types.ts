@@ -91,7 +91,12 @@ export type CollectRequest =
       news: NewsItem[];
       hiring: HiringSignals | null;
     }
-  | { type: 'START_BATCH'; domains: string[] }
+  | {
+      type: 'START_BATCH';
+      domains: string[];
+      /** Per-domain stored modes for regenerate-all-stale (inc-045). */
+      modes?: Record<string, BriefModeId>;
+    }
   | { type: 'GET_BATCH_STATE' }
   | { type: 'GET_RUN_SUMMARY' }
   | { type: 'RETRY_BATCH' }

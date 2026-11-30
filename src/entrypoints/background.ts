@@ -15,6 +15,7 @@ import {
 } from '../lib/accounts';
 import { diffSnapshots, pendingWatchEvents } from '../lib/watch';
 import {
+  batchModeFor,
   batchProgress,
   classifyBatchGeneration,
   clearBatchState,
@@ -26,6 +27,7 @@ import {
   type BatchState,
 } from '../lib/batch';
 import { generateBrief, generateBriefWithSignals } from '../lib/brief';
+import { DEFAULT_BRIEF_MODE, briefModeOf, type BriefModeId } from '../lib/modes';
 import {
   regenerateAllSections,
   regenerateBriefSection,
@@ -193,7 +195,7 @@ async function collectFromHtml(domain: string) {
  * signals (v0.4 step 3): a max_tokens generation still stores its
  * brief, but comes back partial — never a silent success.
  */
-async function researchDomain(domain: string): Promise<RunOutcome> {
+async function researchDomain(domain: string, mode?: BriefModeId): Promise<RunOutcome> {
   const { apiKey, model, sellerProfile } = await getSettings();
   if (!apiKey) throw new Error('No Anthropic API key set. Open the extension options to add one.');
 
@@ -207,6 +209,7 @@ async function researchDomain(domain: string): Promise<RunOutcome> {
     news,
     sellerProfile,
     hiring,
+    mode,
   );
   const brief = generation.brief;
   const outcome = classifyBatchGeneration(generation, news.length, detections.length);
@@ -255,7 +258,13 @@ async function processBatch(): Promise<void> {
       loadState: getBatchState,
       saveState: setBatchState,
       clearState: clearBatchState,
-      research: researchDomain,
+      // Per-domain modes ride in the persisted batch state
+      // (inc-045, regenerate-all-stale); read per item so a
+      // resumed processor keeps them.
+      research: async (domain) => {
+        const state = await getBatchState().catch(() => null);
+        return researchDomain(domain, batchModeFor(state, domain));
+      },
       record: (domain, outcome, finishedAt, batchId) =>
         recordRun(domain, outcome, finishedAt, batchId),
       findRecordedOutcome: async (batchId, domain) => {
@@ -271,12 +280,15 @@ async function processBatch(): Promise<void> {
   }
 }
 
-async function startBatch(domains: string[]): Promise<BatchState> {
+async function startBatch(
+  domains: string[],
+  modes?: Record<string, BriefModeId>,
+): Promise<BatchState> {
   const existing = await getBatchState();
   if (existing && batchProgress(existing).active) {
     throw new Error('A batch is already running. Cancel it before starting another.');
   }
-  const state = createBatchState(domains, Date.now());
+  const state = createBatchState(domains, Date.now(), modes);
   await setBatchState(state);
   await chrome.alarms.create(BATCH_ALARM, { periodInMinutes: 1 });
   void processBatch();
@@ -530,7 +542,7 @@ export default defineBackground(() => {
       return true;
     }
     if (msg.type === 'START_BATCH') {
-      startBatch(msg.domains)
+      startBatch(msg.domains, msg.modes)
         .then((state) => sendResponse({ ok: true, state }))
         .catch((e) =>
           sendResponse({ ok: false, error: e instanceof Error ? e.message : String(e) }),
@@ -556,7 +568,17 @@ export default defineBackground(() => {
           return;
         }
         try {
-          const state = await startBatch(domains);
+          // A retry is also a full generation: keep each
+          // domain's CURRENT stored mode (inc-045), so retrying
+          // a failed regenerate-all-stale item cannot silently
+          // change its mode either.
+          const accounts = await listAccounts().catch(() => []);
+          const modes: Record<string, BriefModeId> = {};
+          for (const domain of domains) {
+            const account = accounts.find((a) => a.domain === domain);
+            if (account?.brief) modes[domain] = briefModeOf(account.brief) ?? DEFAULT_BRIEF_MODE;
+          }
+          const state = await startBatch(domains, modes);
           sendResponse({ ok: true, state });
         } catch (e) {
           sendResponse({ ok: false, error: e instanceof Error ? e.message : String(e) });

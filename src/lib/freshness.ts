@@ -1,3 +1,4 @@
+import type { SignalSnapshot } from './accounts';
 import type { Brief } from './brief';
 import type { HiringSignals } from './hiring';
 import type { Detection, NewsItem } from './types';
@@ -136,4 +137,26 @@ export function freshnessVerdict(brief: Brief, current: SignalInputs): Freshness
 /** Boolean convenience: true only for a recorded brief whose set has changed. */
 export function isStale(brief: Brief, current: SignalInputs): boolean {
   return freshnessVerdict(brief, current) === 'stale';
+}
+
+/**
+ * The stale-selection seam (inc-045): exactly the accounts
+ * whose brief's verdict against their LATEST snapshot is
+ * 'stale'. Fresh, unknown (legacy or malformed record), an
+ * account with no snapshot, and an account with no brief are
+ * all excluded. "Latest" mirrors accounts.ts latestSnapshot:
+ * the last element of snapshots[] (append order). Pure — the
+ * AccountsView regenerate-all-stale control and its tests
+ * both consume this.
+ */
+export function staleAccounts<
+  T extends { brief: Brief | null; snapshots: readonly SignalSnapshot[] },
+>(accounts: readonly T[]): T[] {
+  return accounts.filter((account) => {
+    if (!account.brief) return false;
+    const latest =
+      account.snapshots.length > 0 ? account.snapshots[account.snapshots.length - 1] : null;
+    if (!latest) return false;
+    return freshnessVerdict(account.brief, latest) === 'stale';
+  });
 }

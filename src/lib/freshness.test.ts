@@ -8,6 +8,7 @@ import {
   isStale,
   signalSetId,
   signalSetOf,
+  staleAccounts,
   stampBriefFreshness,
   type SignalInputs,
 } from './freshness';
@@ -182,5 +183,49 @@ describe('freshnessVerdict — set difference only, never timestamps', () => {
   it('a legacy brief is unknown — neither stale nor fresh', () => {
     expect(freshnessVerdict(A_BRIEF, snapshot(INPUTS, T0))).toBe('unknown');
     expect(isStale(A_BRIEF, snapshot(INPUTS, T0))).toBe(false);
+  });
+});
+
+describe('staleAccounts — the regenerate-all-stale selection seam (inc-045)', () => {
+  const snap = (inputs: SignalInputs, takenAt = 1): SignalSnapshot => ({
+    takenAt,
+    detectionQuality: 'full',
+    ...inputs,
+  });
+  const CHANGED: SignalInputs = {
+    ...INPUTS,
+    detections: [
+      ...DETECTIONS,
+      { name: 'Kubernetes', category: 'Infra', confidence: 'high', evidence: ['k8s'] },
+    ],
+  };
+  const stamped = () => stampBriefFreshness(structuredClone(A_BRIEF), INPUTS);
+
+  const staleAcct = { domain: 'stale.com', brief: stamped(), snapshots: [snap(CHANGED)] };
+  const freshAcct = { domain: 'fresh.com', brief: stamped(), snapshots: [snap(INPUTS)] };
+  const legacyAcct = { domain: 'legacy.com', brief: structuredClone(A_BRIEF), snapshots: [snap(CHANGED)] };
+  const noSnapAcct = { domain: 'nosnap.com', brief: stamped(), snapshots: [] as SignalSnapshot[] };
+  const noBriefAcct = { domain: 'nobrief.com', brief: null, snapshots: [snap(CHANGED)] };
+  const recoveredAcct = {
+    domain: 'recovered.com',
+    brief: stamped(),
+    snapshots: [snap(CHANGED, 1), snap(INPUTS, 2)],
+  };
+
+  it('returns exactly the stale accounts — fresh, unknown, no-snapshot and no-brief excluded', () => {
+    const all = [staleAcct, freshAcct, legacyAcct, noSnapAcct, noBriefAcct, recoveredAcct];
+    const result = staleAccounts(all);
+    expect(result).toEqual([staleAcct]);
+    expect(result[0]).toBe(staleAcct);
+  });
+
+  it('the LATEST snapshot governs: changed-then-recovered is not stale', () => {
+    expect(staleAccounts([recoveredAcct])).toEqual([]);
+    const regressed = {
+      domain: 'regressed.com',
+      brief: stamped(),
+      snapshots: [snap(INPUTS, 1), snap(CHANGED, 2)],
+    };
+    expect(staleAccounts([regressed])).toEqual([regressed]);
   });
 });
