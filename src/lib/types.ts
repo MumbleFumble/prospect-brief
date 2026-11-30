@@ -53,6 +53,8 @@ export type CollectRequest =
       detections: Detection[];
       news: NewsItem[];
       hiring: HiringSignals | null;
+      /** The selected brief mode (inc-043); absent = standard. */
+      mode?: BriefModeId;
     }
   | {
       type: 'REGENERATE_SECTION';
@@ -107,6 +109,7 @@ export interface Detection {
 
 import type { Brief } from './brief';
 import type { BriefChange } from './diff';
+import type { BriefModeId } from './modes';
 import type { BriefSectionKey } from './regenerate';
 import type { HiringSignals } from './hiring';
 import type { OutreachDraft } from './outreach';

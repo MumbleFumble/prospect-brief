@@ -674,6 +674,13 @@ describe('generateBriefWithSignals', () => {
     expect(brief.schemaVersion).toBe(2);
   });
 
+  it('generateBrief passes the selected mode through to the stamp (inc-043 plumbing seam)', async () => {
+    mockAnthropic([{ text: validText }]);
+    const brief = await generateBrief('key', 'model', signals, [], [], null, null, 'risk-forward');
+    expect(briefModeOf(brief)).toBe('risk-forward');
+    expect(briefModeTableVersionOf(brief)).toBe(1);
+  });
+
   it('stamps a non-default mode and builds its prompt from the mode table', async () => {
     const fetchFn = mockAnthropic([{ text: validText }]);
     const { brief } = await generateBriefWithSignals(

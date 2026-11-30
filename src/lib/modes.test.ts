@@ -5,6 +5,7 @@ import {
   MODE_TABLE_VERSION,
   briefModeOf,
   briefModeTableVersionOf,
+  estimateModeFor,
   stampBriefMode,
   type BriefModeId,
   type ModeSectionKey,
@@ -81,5 +82,28 @@ describe('the mode stamp (inc-041)', () => {
   it('an unknown stamped mode reads as null (no crash, no invention)', () => {
     const odd = { ...A_BRIEF, mode: 'displacement', modeTableVersion: 1 } as unknown as Brief;
     expect(briefModeOf(odd)).toBeNull();
+  });
+});
+
+describe('mode labels and the estimate mode (inc-043)', () => {
+  it('every shipped mode carries a display label in the table', () => {
+    expect(BRIEF_MODES.standard.label).toBe('Standard');
+    expect(BRIEF_MODES.executive.label).toBe('Executive');
+    expect(BRIEF_MODES['risk-forward'].label).toBe('Risk-forward');
+    for (const id of MODE_IDS) expect(BRIEF_MODES[id].label.length).toBeGreaterThan(0);
+  });
+
+  it('estimateModeFor: a displayed brief\'s stored mode governs', () => {
+    const exec = stampBriefMode(structuredClone(A_BRIEF), 'executive');
+    expect(estimateModeFor(exec, 'standard')).toBe('executive');
+  });
+
+  it('estimateModeFor: a legacy brief estimates as standard (its effective mode)', () => {
+    expect(estimateModeFor(A_BRIEF, 'executive')).toBe('standard');
+  });
+
+  it('estimateModeFor: with no brief yet, the selected picker mode is the figure', () => {
+    expect(estimateModeFor(null, 'risk-forward')).toBe('risk-forward');
+    expect(estimateModeFor(null, 'standard')).toBe('standard');
   });
 });

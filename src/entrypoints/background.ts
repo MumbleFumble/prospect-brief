@@ -432,6 +432,7 @@ export default defineBackground(() => {
             msg.news,
             sellerProfile,
             msg.hiring,
+            msg.mode,
           );
           // Cache the completed brief per domain (best-effort).
           const domain = domainFor(msg.signals.dom.url);

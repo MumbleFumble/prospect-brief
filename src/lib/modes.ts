@@ -28,6 +28,8 @@ export type ModeSectionKey = 'overview' | 'talkingPoints' | 'risks' | 'opportuni
 
 export interface BriefMode {
   id: BriefModeId;
+  /** Display label (mode picker, brief view) — from this table, never duplicated in the UI. */
+  label: string;
   /** Framing text presented before the RULES block; '' adds nothing. */
   framing: string;
   /**
@@ -53,6 +55,7 @@ export interface BriefMode {
 export const BRIEF_MODES: Record<BriefModeId, BriefMode> = {
   standard: {
     id: 'standard',
+    label: 'Standard',
     framing: '',
     sectionOrder: ['talkingPoints', 'risks', 'opportunities', 'overview'],
     sectionInstructions: {},
@@ -60,6 +63,7 @@ export const BRIEF_MODES: Record<BriefModeId, BriefMode> = {
   },
   executive: {
     id: 'executive',
+    label: 'Executive',
     framing:
       'Write for a busy executive reader: lead with the commercial takeaway, keep every section tight, and prefer the few strongest points over exhaustive coverage.',
     sectionOrder: ['overview', 'opportunities', 'risks', 'talkingPoints'],
@@ -73,6 +77,7 @@ export const BRIEF_MODES: Record<BriefModeId, BriefMode> = {
   },
   'risk-forward': {
     id: 'risk-forward',
+    label: 'Risk-forward',
     framing:
       'Write for a rep who needs the watch-outs before the pitch: surface risks plainly and early, and ground every claim as carefully as ever — framing changes emphasis, never the evidence bar.',
     sectionOrder: ['risks', 'overview', 'talkingPoints', 'opportunities'],
@@ -127,4 +132,15 @@ export function briefModeOf(brief: Brief): BriefModeId | null {
 export function briefModeTableVersionOf(brief: Brief): number | null {
   const version = (brief as Partial<BriefModeStamp>).modeTableVersion;
   return typeof version === 'number' ? version : null;
+}
+
+/**
+ * The mode a token estimate should be computed for (inc-043):
+ * when a brief exists, ITS stored mode governs (a legacy brief
+ * estimates as standard, its effective mode); when no brief
+ * exists yet, the mode selected for the next generation is
+ * the honest figure.
+ */
+export function estimateModeFor(brief: Brief | null, selected: BriefModeId): BriefModeId {
+  return brief ? (briefModeOf(brief) ?? DEFAULT_BRIEF_MODE) : selected;
 }

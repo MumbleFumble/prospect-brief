@@ -1,6 +1,14 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { groupByCategory } from '../../detection/engine';
 import type { Brief } from '../../lib/brief';
+import {
+  BRIEF_MODES,
+  DEFAULT_BRIEF_MODE,
+  briefModeOf,
+  estimateModeFor,
+  getBriefMode,
+  type BriefModeId,
+} from '../../lib/modes';
 import {
   briefSectionsForDisplay,
   itemSources,
@@ -543,6 +551,8 @@ function BriefSection({
   batchRegen,
   batchEstimate,
   onRegenerateAll,
+  pickerMode,
+  onPickerModeChange,
 }: {
   status: BriefStatus;
   news: NewsItem[];
@@ -554,10 +564,28 @@ function BriefSection({
   batchRegen: BatchRegenState;
   batchEstimate?: number;
   onRegenerateAll: () => void;
+  pickerMode: BriefModeId;
+  onPickerModeChange: (mode: BriefModeId) => void;
 }) {
   return (
     <section>
       <h2>Brief</h2>
+      <p className="no-print">
+        <label>
+          Brief mode{' '}
+          <select
+            value={pickerMode}
+            onChange={(e) => onPickerModeChange(e.target.value as BriefModeId)}
+          >
+            {Object.values(BRIEF_MODES).map((m) => (
+              <option key={m.id} value={m.id}>
+                {m.label}
+              </option>
+            ))}
+          </select>
+        </label>{' '}
+        <span className="hint">Applies to the next full generation.</span>
+      </p>
       {status.kind === 'idle' && <p>Preparing brief…</p>}
       {status.kind === 'loading' && <p>Generating overview and talking points…</p>}
       {status.kind === 'error' && (
@@ -581,6 +609,9 @@ function BriefSection({
               From cache ({new Date(status.cachedAt).toLocaleString()})
             </p>
           )}
+          <p className="hint">
+            Mode: {getBriefMode(briefModeOf(status.brief) ?? DEFAULT_BRIEF_MODE).label}
+          </p>
           {status.changes != null && <BriefChanges changes={status.changes} />}
           <p>{status.brief.overview}</p>
           {status.brief.overviewRefs?.length > 0 && (
@@ -664,6 +695,11 @@ export default function App() {
   const [briefStatus, setBriefStatus] = useState<BriefStatus>({ kind: 'idle' });
   const [showRaw, setShowRaw] = useState(false);
   const [copied, setCopied] = useState(false);
+  // The mode selected for the NEXT full generation (inc-043).
+  // Session state only — no storage key, no settings change.
+  const [pickerMode, setPickerMode] = useState<BriefModeId>(DEFAULT_BRIEF_MODE);
+  const pickerModeRef = useRef(pickerMode);
+  pickerModeRef.current = pickerMode;
 
   const generate = useCallback(
     async (
@@ -671,6 +707,7 @@ export default function App() {
       detections: Detection[],
       news: NewsItem[],
       hiring: HiringSignals | null,
+      mode: BriefModeId,
     ) => {
       setBriefStatus({ kind: 'loading' });
       const briefRes = (await chrome.runtime.sendMessage({
@@ -679,6 +716,7 @@ export default function App() {
         detections,
         news,
         hiring,
+        mode,
       })) as BriefResponse;
       if (briefRes.ok)
         setBriefStatus({ kind: 'ready', brief: briefRes.brief, changes: briefRes.changes });
@@ -690,8 +728,8 @@ export default function App() {
   const regenerate = useCallback(async () => {
     if (status.kind !== 'ready') return;
     await chrome.runtime.sendMessage({ type: 'CLEAR_CACHE', url: status.signals.dom.url });
-    await generate(status.signals, status.detections, status.news, status.hiring);
-  }, [status, generate]);
+    await generate(status.signals, status.detections, status.news, status.hiring, pickerMode);
+  }, [status, generate, pickerMode]);
 
   const [sectionRegen, setSectionRegen] = useState<SectionRegenState>(initialSectionRegenState);
   const [sectionEstimates, setSectionEstimates] = useState<
@@ -703,10 +741,19 @@ export default function App() {
   // Per-section token estimates from the library's exported
   // estimator (inc-031) — never recomputed UI-side. They depend
   // on the signals and the seller profile only, so they are
-  // computed once the page signals are ready.
+  // computed once the page signals are ready. The mode they
+  // are computed for (inc-043, closing the inc-042 seam): the
+  // current brief's STORED mode when a brief is displayed
+  // (legacy counts as standard, its effective mode); before
+  // any brief exists, the picker's selected mode — the mode
+  // the next generation will actually use.
   useEffect(() => {
     if (status.kind !== 'ready') return;
     let cancelled = false;
+    const mode = estimateModeFor(
+      briefStatus.kind === 'ready' ? briefStatus.brief : null,
+      pickerMode,
+    );
     getSettings()
       .then((s) => {
         if (cancelled) return;
@@ -720,6 +767,7 @@ export default function App() {
             status.news,
             s.sellerProfile,
             status.hiring,
+            mode,
           );
         }
         setSectionEstimates(estimates);
@@ -730,6 +778,7 @@ export default function App() {
             status.news,
             s.sellerProfile,
             status.hiring,
+            mode,
           ),
         );
       })
@@ -737,7 +786,7 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [status]);
+  }, [status, briefStatus, pickerMode]);
 
   const regenerateSection = useCallback(
     async (section: BriefSectionKey) => {
@@ -883,11 +932,19 @@ export default function App() {
           hiring: res.hiring,
         });
 
-        // Use the cached brief if fresh; otherwise generate.
+        // Use the cached brief if fresh; otherwise generate in
+        // the mode selected at load time (the ref keeps this
+        // effect from re-running when the picker changes).
         if (res.cachedBrief) {
           setBriefStatus({ kind: 'ready', brief: res.cachedBrief, cachedAt: res.cachedAt });
         } else {
-          await generate(res.signals, res.detections, res.news, res.hiring);
+          await generate(
+            res.signals,
+            res.detections,
+            res.news,
+            res.hiring,
+            pickerModeRef.current,
+          );
         }
       } catch (e) {
         if (!cancelled)
@@ -988,6 +1045,8 @@ export default function App() {
               batchRegen={batchRegen}
               batchEstimate={batchEstimate}
               onRegenerateAll={regenerateAll}
+              pickerMode={pickerMode}
+              onPickerModeChange={setPickerMode}
             />
           )}
           {tab === 'signals' && (
