@@ -1,0 +1,43 @@
+You are writing a one-page sales prospect brief for the company behind this website.
+
+WEBSITE
+URL: https://acme.example/
+Title: Acme — Payments infrastructure
+Description: Acme builds payments infrastructure for marketplaces.
+Visible text (truncated): Acme helps marketplaces move money. Pricing, docs and a status page.
+
+DETECTED TECH STACK (deterministic, from page signals)
+[S0] React (Frontend, high confidence): script src /assets/react.js
+[S1] Stripe (Payments, high confidence): js.stripe.com
+
+RECENT NEWS HEADLINES
+[0] "Acme raises $100M Series C" — TechDaily (2026-11-01)
+[1] "Acme expands into Europe" — unknown
+
+HIRING SIGNALS (from the company's public job board, greenhouse)
+Open roles: 12
+Top departments: Engineering (7), Sales (3)
+Sample roles:
+- Senior Backend Engineer (Engineering) - Remote
+- Account Executive (Sales)
+
+SELLER CONTEXT (the rep using this tool)
+What they sell: Usage-based billing software
+Ideal customer: Fintechs processing over $10M a year
+Value props:
+1. Cuts billing ops time
+2. Handles marketplace splits
+
+FRAMING
+Write for a rep who needs the watch-outs before the pitch: surface risks plainly and early, and ground every claim as carefully as ever — framing changes emphasis, never the evidence bar.
+
+TASK
+Regenerate ONLY the overview (with its overviewRefs, overviewStackRefs and overviewBasis) section of this brief, from the material above. Do not return any other section.
+
+RULES
+- Only state facts supported by the website text, tech stack, or headlines above. Do NOT invent funding rounds, employee counts, revenue, or partnerships.
+- If a signal is absent (no news, no relevant tech), leave the point out rather than inventing one. Prefer "not found" over guessing.
+- If the headlines don't support a claim, don't make it.
+- The overview may only cite headlines or detected technologies that actually support it; put supporting headline indexes in overviewRefs and supporting tech-stack [S#] indexes in overviewStackRefs (both empty if none apply), and set overviewBasis to where the overview's claims mainly come from, using the same basis definitions as for talking points.
+- Keep the overview to 3-4 sentences.
+- Acknowledge any material watch-out the risks section names.

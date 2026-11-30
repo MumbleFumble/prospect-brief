@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest';
 import { buildPrompt } from './brief';
 import type { HiringSignals } from './hiring';
 import type { BriefModeId } from './modes';
+import { buildSectionPrompt, type BriefSectionKey } from './regenerate';
 import type { SellerProfile } from './settings';
 import type { Detection, NewsItem, PageSignals } from './types';
 
@@ -95,6 +96,30 @@ describe('golden prompt snapshots (full-generation path, per mode)', () => {
       expect(readFileSync(path, 'utf8')).toBe(prompt);
     });
   }
+
+  it('section prompts per mode × section match the committed snapshots (inc-042)', () => {
+    // The four `standard` section fixtures were captured from
+    // the PRE-modes buildSectionPrompt (inc-042's stated
+    // capture method) — the byte-identity proof for standard
+    // on the per-section path. The non-standard fixtures were
+    // first written by the UPDATE_PROMPT_SNAPSHOTS procedure
+    // named in this file's header and reviewed in the commit.
+    const modes: BriefModeId[] = ['standard', 'executive', 'risk-forward'];
+    const sections: BriefSectionKey[] = ['overview', 'talkingPoints', 'risks', 'opportunities'];
+    for (const mode of modes) {
+      for (const section of sections) {
+        const path = fileURLToPath(
+          new URL(`./__fixtures__/section-prompts/${mode}--${section}.txt`, import.meta.url),
+        );
+        const prompt = buildSectionPrompt(section, SIGNALS, DETECTIONS, NEWS, SELLER, HIRING, mode);
+        if (UPDATE) {
+          writeFileSync(path, prompt);
+        }
+        expect(existsSync(path)).toBe(true);
+        expect(readFileSync(path, 'utf8')).toBe(prompt);
+      }
+    }
+  });
 
   it('non-standard modes actually differ from standard (framing + order)', () => {
     const standard = buildPrompt(SIGNALS, DETECTIONS, NEWS, SELLER, HIRING, 'standard');

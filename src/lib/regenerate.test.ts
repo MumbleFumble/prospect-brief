@@ -2,11 +2,13 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import {
   BRIEF_MAX_OUTPUT_TOKENS,
+  BRIEF_MAX_TOTAL_TOKENS,
   buildPrompt,
   estimateTokens,
   toStructuredOutputSchema,
   type Brief,
 } from './brief';
+import { briefModeOf, briefModeTableVersionOf, stampBriefMode } from './modes';
 import {
   BATCH_SECTION_ORDER,
   buildSectionPrompt,
@@ -417,6 +419,188 @@ describe('ref-resolution parity across generation paths (inc-040)', () => {
       reason: 'success',
       detail: 'Brief produced, complete, and fully grounded.',
     });
+  });
+});
+
+describe('mode governance on the regenerate paths (inc-042)', () => {
+  const EXECUTIVE = stampBriefMode(structuredClone(EXISTING), 'executive');
+
+  function capturedPrompt(fetchFn: ReturnType<typeof mockAnthropic>, call = 0): string {
+    return (
+      JSON.parse((fetchFn.mock.calls[call] as unknown as [string, { body: string }])[1].body) as {
+        messages: Array<{ content: string }>;
+      }
+    ).messages[0].content;
+  }
+
+  it('stored mode honoured: an executive brief regenerates with the executive prompt, stamp preserved', async () => {
+    const fetchFn = mockAnthropic([{ text: SECTION_RESPONSES.risks }]);
+    const { brief } = await regenerateBriefSection(
+      'key',
+      'model',
+      EXECUTIVE,
+      'risks',
+      signals,
+      detections,
+      news,
+    );
+    const prompt = capturedPrompt(fetchFn);
+    expect(prompt).toContain('FRAMING\nWrite for a busy executive reader');
+    expect(prompt).toContain('- Name only the most material watch-out, if one is supported.');
+    expect(briefModeOf(brief)).toBe('executive');
+    expect(briefModeTableVersionOf(brief)).toBe(1);
+  });
+
+  it('mode-mismatch: a different-mode request fails by name before any API call, brief unchanged', async () => {
+    const snapshot = structuredClone(EXECUTIVE);
+    const fetchFn = mockAnthropic([]);
+    await expect(
+      regenerateBriefSection(
+        'key',
+        'model',
+        EXECUTIVE,
+        'risks',
+        signals,
+        detections,
+        news,
+        null,
+        null,
+        'standard',
+      ),
+    ).rejects.toThrow(
+      "mode-mismatch: this brief is in 'executive' mode but 'standard' was requested; changing mode requires a full regenerate.",
+    );
+    expect(fetchFn).not.toHaveBeenCalled();
+    expect(EXECUTIVE).toEqual(snapshot);
+  });
+
+  it('a same-mode request proceeds', async () => {
+    mockAnthropic([{ text: SECTION_RESPONSES.risks }]);
+    const { brief } = await regenerateBriefSection(
+      'key',
+      'model',
+      EXECUTIVE,
+      'risks',
+      signals,
+      detections,
+      news,
+      null,
+      null,
+      'executive',
+    );
+    expect(brief.risks[0].point).toBe('New risk.');
+  });
+
+  it('legacy brief (mode: null) regenerates as standard; requesting a mode for it fails by name', async () => {
+    const fetchFn = mockAnthropic([{ text: SECTION_RESPONSES.risks }]);
+    await regenerateBriefSection('key', 'model', EXISTING, 'risks', signals, detections, news);
+    expect(capturedPrompt(fetchFn)).toBe(
+      buildSectionPrompt('risks', signals, detections, news, null, null, 'standard'),
+    );
+    const fetchFn2 = mockAnthropic([]);
+    await expect(
+      regenerateBriefSection(
+        'key',
+        'model',
+        EXISTING,
+        'risks',
+        signals,
+        detections,
+        news,
+        null,
+        null,
+        'executive',
+      ),
+    ).rejects.toThrow("mode-mismatch: this brief is in 'standard' mode but 'executive' was requested");
+    expect(fetchFn2).not.toHaveBeenCalled();
+  });
+
+  it('batch: prompts equal the per-section builder output for the stored mode; stamp preserved', async () => {
+    const fetchFn = mockAnthropic([
+      { text: SECTION_RESPONSES.overview },
+      { text: SECTION_RESPONSES.talkingPoints },
+      { text: SECTION_RESPONSES.risks },
+      { text: SECTION_RESPONSES.opportunities },
+    ]);
+    const { brief } = await regenerateAllSections(
+      'key',
+      'model',
+      EXECUTIVE,
+      signals,
+      detections,
+      news,
+    );
+    for (let i = 0; i < 4; i++) {
+      expect(capturedPrompt(fetchFn, i)).toBe(
+        buildSectionPrompt(BATCH_SECTION_ORDER[i], signals, detections, news, null, null, 'executive'),
+      );
+    }
+    expect(briefModeOf(brief)).toBe('executive');
+    expect(briefModeTableVersionOf(brief)).toBe(1);
+  });
+
+  it('batch mode-mismatch fails by name before any API call', async () => {
+    const fetchFn = mockAnthropic([]);
+    await expect(
+      regenerateAllSections('key', 'model', EXECUTIVE, signals, detections, news, null, null, 'risk-forward'),
+    ).rejects.toThrow("mode-mismatch: this brief is in 'executive' mode but 'risk-forward' was requested");
+    expect(fetchFn).not.toHaveBeenCalled();
+  });
+
+  it('estimates count the mode additions (mode-applied prompt is what gets measured)', () => {
+    expect(
+      estimateSectionRegeneration('risks', signals, detections, news, null, null, 'executive'),
+    ).toBeGreaterThan(estimateSectionRegeneration('risks', signals, detections, news));
+    expect(estimateBatchRegeneration(signals, detections, news, null, null, 'executive')).toBeGreaterThan(
+      estimateBatchRegeneration(signals, detections, news),
+    );
+  });
+
+  function tunedDetections(section: BriefSectionKey): Detection[] | null {
+    // Step 1 char × 40 detections ≈ 10 tokens per step — finer
+    // than the ~58-token executive delta, so the window where
+    // standard fits and executive trips is always landed in.
+    for (let len = 50; len <= 600; len += 1) {
+      const fat: Detection[] = Array.from({ length: 40 }, (_, i) => ({
+        name: `Tech${i}`,
+        category: 'tools',
+        confidence: 'high' as const,
+        evidence: ['e'.repeat(len)],
+      }));
+      const std =
+        estimateTokens(buildSectionPrompt(section, signals, fat, news)) + BRIEF_MAX_OUTPUT_TOKENS;
+      const exec =
+        estimateTokens(buildSectionPrompt(section, signals, fat, news, null, null, 'executive')) +
+        BRIEF_MAX_OUTPUT_TOKENS;
+      if (std <= BRIEF_MAX_TOTAL_TOKENS && exec > BRIEF_MAX_TOTAL_TOKENS) return fat;
+    }
+    return null;
+  }
+
+  it('ceiling: the mode-applied prompt trips the guard on the per-section path, no API call', async () => {
+    const fat = tunedDetections('risks');
+    expect(fat).not.toBeNull();
+    // The same material in standard mode fits (the mode
+    // additions are exactly what pushes it over).
+    mockAnthropic([{ text: SECTION_RESPONSES.risks }]);
+    await expect(
+      regenerateBriefSection('key', 'model', EXISTING, 'risks', signals, fat!, news),
+    ).resolves.toBeTruthy();
+    const fetchFn = mockAnthropic([]);
+    await expect(
+      regenerateBriefSection('key', 'model', EXECUTIVE, 'risks', signals, fat!, news),
+    ).rejects.toThrow(/^prompt-over-ceiling/);
+    expect(fetchFn).not.toHaveBeenCalled();
+  });
+
+  it('ceiling: the mode-applied prompt trips the guard on the batch path, no API call', async () => {
+    const fat = tunedDetections('overview');
+    expect(fat).not.toBeNull();
+    const fetchFn = mockAnthropic([]);
+    await expect(
+      regenerateAllSections('key', 'model', EXECUTIVE, signals, fat!, news),
+    ).rejects.toThrow(/Batch regeneration failed at section 'overview': prompt-over-ceiling/);
+    expect(fetchFn).not.toHaveBeenCalled();
   });
 });
 

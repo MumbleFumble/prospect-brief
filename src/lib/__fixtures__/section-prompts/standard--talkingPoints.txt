@@ -1,0 +1,40 @@
+You are writing a one-page sales prospect brief for the company behind this website.
+
+WEBSITE
+URL: https://acme.example/
+Title: Acme — Payments infrastructure
+Description: Acme builds payments infrastructure for marketplaces.
+Visible text (truncated): Acme helps marketplaces move money. Pricing, docs and a status page.
+
+DETECTED TECH STACK (deterministic, from page signals)
+[S0] React (Frontend, high confidence): script src /assets/react.js
+[S1] Stripe (Payments, high confidence): js.stripe.com
+
+RECENT NEWS HEADLINES
+[0] "Acme raises $100M Series C" — TechDaily (2026-11-01)
+[1] "Acme expands into Europe" — unknown
+
+HIRING SIGNALS (from the company's public job board, greenhouse)
+Open roles: 12
+Top departments: Engineering (7), Sales (3)
+Sample roles:
+- Senior Backend Engineer (Engineering) - Remote
+- Account Executive (Sales)
+
+SELLER CONTEXT (the rep using this tool)
+What they sell: Usage-based billing software
+Ideal customer: Fintechs processing over $10M a year
+Value props:
+1. Cuts billing ops time
+2. Handles marketplace splits
+
+TASK
+Regenerate ONLY the talking points section of this brief, from the material above. Do not return any other section.
+
+RULES
+- Only state facts supported by the website text, tech stack, or headlines above. Do NOT invent funding rounds, employee counts, revenue, or partnerships.
+- If a signal is absent (no news, no relevant tech), leave the point out rather than inventing one. Prefer "not found" over guessing.
+- If the headlines don't support a claim, don't make it.
+- GROUNDING: For each item, set "basis" to where the claim comes from: "news" (a headline - include its index in sourceRefs), "stack" (a detected technology - include its [S#] index in stackRefs), "site" (the company's own website text), "hiring" (an open role or hiring pattern from HIRING SIGNALS), or "inference" (your own reasoning, not directly grounded). Never claim a basis you cannot support.
+- Every talking point must connect one of the seller's value props to a specific observed signal (tech stack item, headline, or site fact). Lead with the prospect's situation, then the relevant value prop.
+- Keep each talking point to 1-2 sentences.

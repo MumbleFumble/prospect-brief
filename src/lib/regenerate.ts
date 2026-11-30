@@ -13,6 +13,12 @@ import {
 import { domainFor } from './cache';
 import { diffAgainstSavedBrief } from './diff';
 import type { HiringSignals } from './hiring';
+import {
+  DEFAULT_BRIEF_MODE,
+  briefModeOf,
+  getBriefMode,
+  type BriefModeId,
+} from './modes';
 import { companyQueryFor } from './news';
 import { findSectionRefFailure } from './run-outcome';
 import type { SavedBrief } from './saved';
@@ -119,7 +125,16 @@ const SECTION_LABEL: Record<BriefSectionKey, string> = {
   opportunities: 'opportunities',
 };
 
-/** Build the section-scoped prompt: full signal context, one section's rules. */
+/**
+ * Build the section-scoped prompt: full signal context, one
+ * section's rules — now reading the SAME mode table as the
+ * full-generation path (inc-042): a mode with framing text
+ * gets a FRAMING block between the context and the TASK (the
+ * full path's style), and the mode's instruction addition for
+ * this section is appended as a final rule. For `standard`
+ * (no framing, no additions) the output is byte-identical to
+ * the pre-modes prompt; the golden section snapshots pin it.
+ */
 export function buildSectionPrompt(
   section: BriefSectionKey,
   signals: PageSignals,
@@ -127,16 +142,22 @@ export function buildSectionPrompt(
   news: NewsItem[],
   seller: SellerProfile | null = null,
   hiring: HiringSignals | null = null,
+  modeId: BriefModeId = DEFAULT_BRIEF_MODE,
 ): string {
+  const mode = getBriefMode(modeId);
   const context = buildPromptContext(signals, detections, news, seller, hiring);
-  return `${context}TASK
+  const framingBlock = mode.framing ? `FRAMING\n${mode.framing}\n\n` : '';
+  const addition = mode.sectionInstructions[section];
+  const sectionRules = SECTION_RULES[section](seller);
+  const rulesText = addition ? `${sectionRules.join('\n')}\n- ${addition}` : sectionRules.join('\n');
+  return `${context}${framingBlock}TASK
 Regenerate ONLY the ${SECTION_LABEL[section]} section of this brief, from the material above. Do not return any other section.
 
 RULES
 - Only state facts supported by the website text, tech stack, or headlines above. Do NOT invent funding rounds, employee counts, revenue, or partnerships.
 - If a signal is absent (no news, no relevant tech), leave the point out rather than inventing one. Prefer "not found" over guessing.
 - If the headlines don't support a claim, don't make it.
-${SECTION_RULES[section](seller).join('\n')}`;
+${rulesText}`;
 }
 
 /** Token estimate for one section regeneration (inc-021 pattern). */
@@ -147,9 +168,10 @@ export function estimateSectionRegeneration(
   news: NewsItem[],
   seller: SellerProfile | null = null,
   hiring: HiringSignals | null = null,
+  modeId: BriefModeId = DEFAULT_BRIEF_MODE,
 ): number {
   return (
-    estimateTokens(buildSectionPrompt(section, signals, detections, news, seller, hiring)) +
+    estimateTokens(buildSectionPrompt(section, signals, detections, news, seller, hiring, modeId)) +
     BRIEF_MAX_OUTPUT_TOKENS
   );
 }
@@ -319,6 +341,29 @@ function sectionRefsOf(
   };
 }
 
+/**
+ * Mode governance for the regenerate paths (inc-042): the
+ * brief's STORED mode governs — a stamped brief regenerates in
+ * its own mode; a legacy brief (mode: null) regenerates as
+ * standard. A caller may REQUEST a mode (the seam a future UI
+ * picker will use), but a request differing from the stored
+ * mode fails by name — 'mode-mismatch' — before any API call,
+ * because a mode change means a full regenerate.
+ */
+export function storedModeOf(existing: Brief): BriefModeId {
+  return briefModeOf(existing) ?? DEFAULT_BRIEF_MODE;
+}
+
+export function assertModeMatches(existing: Brief, requestedMode?: BriefModeId): BriefModeId {
+  const stored = storedModeOf(existing);
+  if (requestedMode !== undefined && requestedMode !== stored) {
+    throw new Error(
+      `mode-mismatch: this brief is in '${stored}' mode but '${requestedMode}' was requested; changing mode requires a full regenerate. No API call was made.`,
+    );
+  }
+  return stored;
+}
+
 export async function regenerateBriefSection(
   apiKey: string,
   model: string,
@@ -329,9 +374,11 @@ export async function regenerateBriefSection(
   news: NewsItem[],
   seller: SellerProfile | null = null,
   hiring: HiringSignals | null = null,
+  requestedMode?: BriefModeId,
 ): Promise<SectionRegeneration> {
   if (!apiKey) throw new Error('No Anthropic API key set. Open the extension options to add one.');
-  const prompt = buildSectionPrompt(section, signals, detections, news, seller, hiring);
+  const mode = assertModeMatches(existing, requestedMode);
+  const prompt = buildSectionPrompt(section, signals, detections, news, seller, hiring, mode);
   const promptTokens = estimateTokens(prompt);
   if (promptTokens + BRIEF_MAX_OUTPUT_TOKENS > BRIEF_MAX_TOTAL_TOKENS) {
     throw new Error(
@@ -427,7 +474,13 @@ export async function regenerateAllSections(
   news: NewsItem[],
   seller: SellerProfile | null = null,
   hiring: HiringSignals | null = null,
+  requestedMode?: BriefModeId,
 ): Promise<BatchRegeneration> {
+  // Mode governance (inc-042): checked ONCE, up front — a
+  // mismatched request fails by name before any section runs
+  // (and before any API call). Each section then regenerates
+  // under the brief's stored mode via regenerateBriefSection.
+  assertModeMatches(existing, requestedMode);
   let current = existing;
   const stopReasons = {} as Record<BriefSectionKey, string | null>;
   for (const section of BATCH_SECTION_ORDER) {
@@ -466,9 +519,11 @@ export function estimateBatchRegeneration(
   news: NewsItem[],
   seller: SellerProfile | null = null,
   hiring: HiringSignals | null = null,
+  modeId: BriefModeId = DEFAULT_BRIEF_MODE,
 ): number {
   return BATCH_SECTION_ORDER.reduce(
-    (sum, section) => sum + estimateSectionRegeneration(section, signals, detections, news, seller, hiring),
+    (sum, section) =>
+      sum + estimateSectionRegeneration(section, signals, detections, news, seller, hiring, modeId),
     0,
   );
 }
