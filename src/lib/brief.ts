@@ -3,6 +3,7 @@ import type { Detection, NewsItem, PageSignals } from './types';
 import type { SellerProfile } from './settings';
 import type { HiringSignals } from './hiring';
 import { findCompetitors } from './competitors';
+import { stampBriefFreshness } from './freshness';
 import {
   DEFAULT_BRIEF_MODE,
   getBriefMode,
@@ -564,12 +565,18 @@ export async function generateBriefWithSignals(
       // is stamped alongside it (inc-041): metadata on the payload,
       // not a schema field — stored briefs are not re-validated on
       // read, and legacy briefs without the stamp read mode: null.
-      const stamped: Brief = stampBriefMode(
-        {
-          ...validation.brief,
-          schemaVersion: CURRENT_BRIEF_SCHEMA_VERSION,
-        },
-        mode,
+      // The freshness record (inc-044) is stamped the same way:
+      // the signal set this generation was actually built from,
+      // as metadata — legacy briefs read freshness-unknown.
+      const stamped: Brief = stampBriefFreshness(
+        stampBriefMode(
+          {
+            ...validation.brief,
+            schemaVersion: CURRENT_BRIEF_SCHEMA_VERSION,
+          },
+          mode,
+        ),
+        { detections, news, hiring },
       );
       return { brief: stamped, stopReason, validation: { ...validation, brief: stamped } };
     } catch (e) {

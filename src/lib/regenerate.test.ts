@@ -8,6 +8,7 @@ import {
   toStructuredOutputSchema,
   type Brief,
 } from './brief';
+import { briefFreshnessOf, stampBriefFreshness } from './freshness';
 import { briefModeOf, briefModeTableVersionOf, stampBriefMode } from './modes';
 import {
   BATCH_SECTION_ORDER,
@@ -601,6 +602,40 @@ describe('mode governance on the regenerate paths (inc-042)', () => {
       regenerateAllSections('key', 'model', EXECUTIVE, signals, fat!, news),
     ).rejects.toThrow(/Batch regeneration failed at section 'overview': prompt-over-ceiling/);
     expect(fetchFn).not.toHaveBeenCalled();
+  });
+});
+
+describe('freshness record survives the regenerate paths (inc-044)', () => {
+  const STAMPED = stampBriefFreshness(structuredClone(EXISTING), {
+    detections,
+    news,
+    hiring: null,
+  });
+  const RECORD_JSON = JSON.stringify(briefFreshnessOf(STAMPED));
+
+  it('per-section regenerate leaves the record byte-identical', async () => {
+    mockAnthropic([{ text: SECTION_RESPONSES.risks }]);
+    const { brief } = await regenerateBriefSection(
+      'key',
+      'model',
+      STAMPED,
+      'risks',
+      signals,
+      detections,
+      news,
+    );
+    expect(JSON.stringify(briefFreshnessOf(brief))).toBe(RECORD_JSON);
+  });
+
+  it('batch regenerate leaves the record byte-identical', async () => {
+    mockAnthropic([
+      { text: SECTION_RESPONSES.overview },
+      { text: SECTION_RESPONSES.talkingPoints },
+      { text: SECTION_RESPONSES.risks },
+      { text: SECTION_RESPONSES.opportunities },
+    ]);
+    const { brief } = await regenerateAllSections('key', 'model', STAMPED, signals, detections, news);
+    expect(JSON.stringify(briefFreshnessOf(brief))).toBe(RECORD_JSON);
   });
 });
 

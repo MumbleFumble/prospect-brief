@@ -10,6 +10,7 @@ import {
   generateBriefWithSignals,
   validateBriefResponse,
 } from './brief';
+import { briefFreshnessOf } from './freshness';
 import { briefModeOf, briefModeTableVersionOf } from './modes';
 import type { PageSignals } from './types';
 
@@ -672,6 +673,45 @@ describe('generateBriefWithSignals', () => {
     expect(briefModeOf(brief)).toBe('standard');
     expect(briefModeTableVersionOf(brief)).toBe(1);
     expect(brief.schemaVersion).toBe(2);
+  });
+
+  it('stamps the freshness record from the generation inputs (inc-044)', async () => {
+    mockAnthropic([{ text: validText }]);
+    const det = [{ name: 'React', category: 'Frontend', confidence: 'high' as const, evidence: [] }];
+    const nws = [{ title: 'T', link: 'https://n.example/1', source: null, pubDate: null }];
+    const { brief, validation } = await generateBriefWithSignals(
+      'key',
+      'model',
+      signals,
+      det,
+      nws,
+      null,
+      null,
+    );
+    const record = briefFreshnessOf(brief);
+    expect(record).not.toBeNull();
+    expect(record?.signalSet).toEqual({
+      detections: ['React'],
+      news: ['https://n.example/1'],
+      hiring: null,
+    });
+    expect(briefFreshnessOf(validation.brief!)).toEqual(record);
+    expect(brief.schemaVersion).toBe(2);
+  });
+
+  it('a full regenerate re-records the freshness set from its own inputs (inc-044)', async () => {
+    mockAnthropic([{ text: validText }, { text: validText }]);
+    const first = await generateBrief('key', 'model', signals, [], [], null, null);
+    const second = await generateBrief(
+      'key',
+      'model',
+      signals,
+      [{ name: 'Vue', category: 'Frontend', confidence: 'high' as const, evidence: [] }],
+      [],
+      null,
+      null,
+    );
+    expect(briefFreshnessOf(first)?.signalId).not.toBe(briefFreshnessOf(second)?.signalId);
   });
 
   it('generateBrief passes the selected mode through to the stamp (inc-043 plumbing seam)', async () => {
