@@ -733,9 +733,15 @@ export default function App() {
 
   const regenerate = useCallback(async () => {
     if (status.kind !== 'ready') return;
+    // Defence in depth (opt-002): never fire a second full
+    // generation while one is in flight — this callback is
+    // also the 'r' shortcut's path. (The background dedupe
+    // would join the calls anyway; the panel simply doesn't
+    // ask twice.)
+    if (briefStatus.kind === 'loading') return;
     await chrome.runtime.sendMessage({ type: 'CLEAR_CACHE', url: status.signals.dom.url });
     await generate(status.signals, status.detections, status.news, status.hiring, pickerMode);
-  }, [status, generate, pickerMode]);
+  }, [status, briefStatus, generate, pickerMode]);
 
   const [sectionRegen, setSectionRegen] = useState<SectionRegenState>(initialSectionRegenState);
   const [sectionEstimates, setSectionEstimates] = useState<
@@ -797,6 +803,11 @@ export default function App() {
   const regenerateSection = useCallback(
     async (section: BriefSectionKey) => {
       if (status.kind !== 'ready' || briefStatus.kind !== 'ready') return;
+      // Defence in depth (opt-002): the callback itself refuses
+      // a second invoke for a section already regenerating (or
+      // while the all-sections run owns the brief), not just
+      // the button's disabled state.
+      if (sectionRegen.busy[section] || batchRegen.busy) return;
       setSectionRegen((s) => startSectionRegen(s, section));
       const res = (await chrome.runtime.sendMessage({
         type: 'REGENERATE_SECTION',
@@ -818,11 +829,14 @@ export default function App() {
         setSectionRegen((s) => sectionRegenFailed(s, section, res.error));
       }
     },
-    [status, briefStatus],
+    [status, briefStatus, sectionRegen, batchRegen],
   );
 
   const regenerateAll = useCallback(async () => {
     if (status.kind !== 'ready' || briefStatus.kind !== 'ready') return;
+    // Defence in depth (opt-002): refuse a second invoke while
+    // any regeneration owns the brief.
+    if (batchRegen.busy || Object.keys(sectionRegen.busy).length > 0) return;
     setBatchRegen((s) => startBatchRegen(s));
     const res = (await chrome.runtime.sendMessage({
       type: 'REGENERATE_ALL_SECTIONS',
@@ -843,7 +857,7 @@ export default function App() {
       // the failing section, is shown verbatim.
       setBatchRegen((s) => batchRegenFailed(s, res.error));
     }
-  }, [status, briefStatus]);
+  }, [status, briefStatus, sectionRegen, batchRegen]);
 
   const copyMarkdown = useCallback(async () => {
     if (status.kind !== 'ready' || briefStatus.kind !== 'ready') return;

@@ -27,6 +27,7 @@ import {
   type BatchState,
 } from '../lib/batch';
 import { generateBrief, generateBriefWithSignals } from '../lib/brief';
+import { createInFlightRegistry, generationKey } from '../lib/in-flight';
 import { DEFAULT_BRIEF_MODE, briefModeOf, type BriefModeId } from '../lib/modes';
 import {
   regenerateAllSections,
@@ -168,6 +169,17 @@ const pendingByTab = new Map<number, Promise<CollectResponse>>();
 
 let batchRunning = false;
 const BATCH_ALARM = 'batch-resume';
+
+/**
+ * Handler-level in-flight dedupe for the single-brief
+ * generation messages (opt-002). Its own instance, separate
+ * from the library registry: a duplicate message joins the
+ * whole handler task (generation + persistence), while the
+ * library registry dedupes the paid call itself for direct
+ * library callers. Entries clear on settle, success or
+ * failure, and nothing outlives this worker.
+ */
+const handlerInFlight = createInFlightRegistry();
 
 /** Fetch a domain's HTML and build partial signals + detections + news + hiring. */
 async function collectFromHtml(domain: string) {
@@ -433,7 +445,15 @@ export default defineBackground(() => {
       return true;
     }
     if (msg.type === 'GENERATE_BRIEF') {
-      (async (): Promise<BriefResponse> => {
+      // In-flight dedupe (opt-002): a duplicate message for
+      // the same account + mode joins the running generation
+      // (one API call, one persist) — this is also what makes
+      // a panel reopened mid-generation await the in-flight
+      // brief instead of paying for a second generation.
+      handlerInFlight
+        .run(
+          generationKey.full(domainFor(msg.signals.dom.url), msg.mode ?? DEFAULT_BRIEF_MODE),
+          async (): Promise<BriefResponse> => {
         try {
           const { apiKey, model, sellerProfile } = await getSettings();
           const brief = await generateBrief(
@@ -469,29 +489,52 @@ export default defineBackground(() => {
             news: msg.news,
             hiring: msg.hiring,
           });
-          return { ok: true, brief, changes };
-        } catch (e) {
-          return { ok: false, error: e instanceof Error ? e.message : String(e) };
-        }
-      })().then(sendResponse);
+            return { ok: true, brief, changes };
+          } catch (e) {
+            return { ok: false, error: e instanceof Error ? e.message : String(e) };
+          }
+          },
+        )
+        .then(sendResponse);
       return true;
     }
     if (msg.type === 'REGENERATE_SECTION') {
-      runSectionRegeneration(msg, {
-        getSettings,
-        regenerate: regenerateBriefSection,
-        listSaved: listSavedBriefs,
-        persist: persistGeneratedBrief,
-      }).then(sendResponse);
+      // In-flight dedupe (opt-002): a duplicate message joins
+      // the running regeneration — one API call, one persist.
+      handlerInFlight
+        .run(
+          generationKey.section(
+            domainFor(msg.signals.dom.url),
+            msg.section,
+            briefModeOf(msg.brief) ?? DEFAULT_BRIEF_MODE,
+          ),
+          () =>
+            runSectionRegeneration(msg, {
+              getSettings,
+              regenerate: regenerateBriefSection,
+              listSaved: listSavedBriefs,
+              persist: persistGeneratedBrief,
+            }),
+        )
+        .then(sendResponse);
       return true;
     }
     if (msg.type === 'REGENERATE_ALL_SECTIONS') {
-      runBatchRegeneration(msg, {
-        getSettings,
-        regenerateAll: regenerateAllSections,
-        listSaved: listSavedBriefs,
-        persist: persistGeneratedBrief,
-      }).then(sendResponse);
+      handlerInFlight
+        .run(
+          generationKey.allSections(
+            domainFor(msg.signals.dom.url),
+            briefModeOf(msg.brief) ?? DEFAULT_BRIEF_MODE,
+          ),
+          () =>
+            runBatchRegeneration(msg, {
+              getSettings,
+              regenerateAll: regenerateAllSections,
+              listSaved: listSavedBriefs,
+              persist: persistGeneratedBrief,
+            }),
+        )
+        .then(sendResponse);
       return true;
     }
     if (msg.type === 'GENERATE_OUTREACH') {

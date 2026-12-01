@@ -13,6 +13,7 @@ import {
 import { domainFor } from './cache';
 import { diffAgainstSavedBrief } from './diff';
 import type { HiringSignals } from './hiring';
+import { generationKey, libraryInFlight } from './in-flight';
 import {
   DEFAULT_BRIEF_MODE,
   briefModeOf,
@@ -377,7 +378,42 @@ export async function regenerateBriefSection(
   requestedMode?: BriefModeId,
 ): Promise<SectionRegeneration> {
   if (!apiKey) throw new Error('No Anthropic API key set. Open the extension options to add one.');
+  // Mode governance runs BEFORE the dedupe join (opt-002): a
+  // mismatched request must fail by name, never silently join
+  // an in-flight regeneration of another mode.
   const mode = assertModeMatches(existing, requestedMode);
+  // In-flight dedupe: a concurrent regeneration of the same
+  // account + section + mode joins this one — one API call.
+  return libraryInFlight.run(
+    generationKey.section(domainFor(signals.dom.url), section, mode),
+    () =>
+      regenerateBriefSectionOnce(
+        apiKey,
+        model,
+        existing,
+        section,
+        signals,
+        detections,
+        news,
+        seller,
+        hiring,
+        mode,
+      ),
+  );
+}
+
+async function regenerateBriefSectionOnce(
+  apiKey: string,
+  model: string,
+  existing: Brief,
+  section: BriefSectionKey,
+  signals: PageSignals,
+  detections: Detection[],
+  news: NewsItem[],
+  seller: SellerProfile | null = null,
+  hiring: HiringSignals | null = null,
+  mode: BriefModeId = DEFAULT_BRIEF_MODE,
+): Promise<SectionRegeneration> {
   const prompt = buildSectionPrompt(section, signals, detections, news, seller, hiring, mode);
   const promptTokens = estimateTokens(prompt);
   if (promptTokens + BRIEF_MAX_OUTPUT_TOKENS > BRIEF_MAX_TOTAL_TOKENS) {
@@ -480,12 +516,35 @@ export async function regenerateAllSections(
   // mismatched request fails by name before any section runs
   // (and before any API call). Each section then regenerates
   // under the brief's stored mode via regenerateBriefSection.
-  assertModeMatches(existing, requestedMode);
+  const mode = assertModeMatches(existing, requestedMode);
+  // In-flight dedupe (opt-002): a concurrent all-sections
+  // regeneration for the same account + mode joins this one.
+  // Its inner per-section calls use their own section keys,
+  // so there is no self-join.
+  return libraryInFlight.run(generationKey.allSections(domainFor(signals.dom.url), mode), () =>
+    regenerateAllSectionsOnce(apiKey, model, existing, signals, detections, news, seller, hiring),
+  );
+}
+
+async function regenerateAllSectionsOnce(
+  apiKey: string,
+  model: string,
+  existing: Brief,
+  signals: PageSignals,
+  detections: Detection[],
+  news: NewsItem[],
+  seller: SellerProfile | null = null,
+  hiring: HiringSignals | null = null,
+): Promise<BatchRegeneration> {
   let current = existing;
   const stopReasons = {} as Record<BriefSectionKey, string | null>;
   for (const section of BATCH_SECTION_ORDER) {
     try {
-      const result = await regenerateBriefSection(
+      // Inner calls use the Once form directly (opt-002): the
+      // batch as a whole is the dedupe unit (its all-sections
+      // key), and a section result joined from a DIFFERENT
+      // base brief would corrupt the accumulator.
+      const result = await regenerateBriefSectionOnce(
         apiKey,
         model,
         current,
@@ -495,6 +554,7 @@ export async function regenerateAllSections(
         news,
         seller,
         hiring,
+        storedModeOf(current),
       );
       current = result.brief;
       stopReasons[section] = result.stopReason;

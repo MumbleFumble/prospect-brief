@@ -2,8 +2,10 @@ import { z } from 'zod';
 import type { Detection, NewsItem, PageSignals } from './types';
 import type { SellerProfile } from './settings';
 import type { HiringSignals } from './hiring';
+import { domainFor } from './cache';
 import { findCompetitors } from './competitors';
 import { stampBriefFreshness } from './freshness';
+import { generationKey, libraryInFlight } from './in-flight';
 import {
   DEFAULT_BRIEF_MODE,
   getBriefMode,
@@ -530,6 +532,24 @@ export async function callAnthropic(
  * had; only the return shape is richer.
  */
 export async function generateBriefWithSignals(
+  apiKey: string,
+  model: string,
+  signals: PageSignals,
+  detections: Detection[],
+  news: NewsItem[],
+  seller: SellerProfile | null = null,
+  hiring: HiringSignals | null = null,
+  mode: BriefModeId = DEFAULT_BRIEF_MODE,
+): Promise<BriefGeneration> {
+  // In-flight dedupe (opt-002): a concurrent full generation
+  // for the same account + mode joins this one instead of
+  // paying for a second API call.
+  return libraryInFlight.run(generationKey.full(domainFor(signals.dom.url), mode), () =>
+    generateBriefWithSignalsOnce(apiKey, model, signals, detections, news, seller, hiring, mode),
+  );
+}
+
+async function generateBriefWithSignalsOnce(
   apiKey: string,
   model: string,
   signals: PageSignals,
