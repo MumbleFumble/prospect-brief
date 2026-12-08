@@ -1,3 +1,4 @@
+import type { GenerationAttemptOutcome } from './brief';
 import { RUNS_STORE, dbTx } from './db';
 import type { RunOutcome } from './run-outcome';
 
@@ -26,6 +27,15 @@ export interface RunRecord {
    * outcomes from any other batch's. Null/absent for non-batch runs.
    */
   batchId?: string | null;
+  /**
+   * How the run's generation completed (opt-003): clean /
+   * salvaged / full-regenerate-after-failure — the waste-rate
+   * marker opt-001 found underivable. An optional field on a
+   * plain keyPath record: adding it needs no IndexedDB
+   * version change (the batchId precedent, inc-011). Absent
+   * on records whose outcome did not come from a generation.
+   */
+  attemptOutcome?: GenerationAttemptOutcome;
 }
 
 /** Retention cap: recordRun prunes the oldest records beyond this. */
@@ -59,6 +69,12 @@ export async function recordRun(
     finishedAt,
     outcome,
     batchId: batchId ?? null,
+    // The attempt-outcome marker (opt-003), copied from the
+    // outcome: an optional field on a plain keyPath record,
+    // so it needs no IndexedDB version change — the same
+    // carrier pattern as batchId (inc-011). Absent on records
+    // whose outcome did not come from a generation.
+    ...(outcome.attemptOutcome ? { attemptOutcome: outcome.attemptOutcome } : {}),
   };
   await dbTx(RUNS_STORE, 'readwrite', (s) => s.add(record));
   await pruneRuns().catch(() => {});

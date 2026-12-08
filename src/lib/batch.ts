@@ -197,13 +197,17 @@ export function classifyBatchGeneration(
   newsCount: number,
   detectionsCount?: number,
 ): RunOutcome {
-  return classifyRunOutcome({
+  const outcome = classifyRunOutcome({
     schemaValid: generation.validation.valid,
     stopReason: generation.stopReason,
     brief: generation.brief,
     newsCount,
     detectionsCount,
   });
+  // Carry the generation's attempt outcome (opt-003) so the
+  // run record persists it — the waste-rate marker.
+  if (generation.attemptOutcome) outcome.attemptOutcome = generation.attemptOutcome;
+  return outcome;
 }
 
 /** Map a run outcome onto the batch item status that reports it. */

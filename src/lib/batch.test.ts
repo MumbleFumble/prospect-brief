@@ -184,6 +184,13 @@ describe('classifyBatchGeneration', () => {
     expect(batchStatusForOutcome(outcome)).toBe('partial');
   });
 
+  it('carries the generation attempt outcome onto the classified outcome (opt-003 marker)', () => {
+    const salvaged: BriefGeneration = { ...generation('end_turn'), attemptOutcome: 'salvaged' };
+    expect(classifyBatchGeneration(salvaged, 1).attemptOutcome).toBe('salvaged');
+    // A generation without the marker leaves the outcome's marker absent.
+    expect(classifyBatchGeneration(generation('end_turn'), 1).attemptOutcome).toBeUndefined();
+  });
+
   it('plumbs the detections count through to ref resolution (inc-036)', () => {
     const stacky: BriefGeneration = {
       brief: {

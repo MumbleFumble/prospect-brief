@@ -6,6 +6,8 @@ import { domainFor } from './cache';
 import { findCompetitors } from './competitors';
 import { stampBriefFreshness } from './freshness';
 import { generationKey, libraryInFlight } from './in-flight';
+import type { BriefSectionKey } from './regenerate';
+import { salvageSections } from './salvage';
 import {
   DEFAULT_BRIEF_MODE,
   getBriefMode,
@@ -479,6 +481,49 @@ export interface BriefGeneration {
   brief: Brief;
   stopReason: string | null;
   validation: BriefValidationResult;
+  /**
+   * How this generation completed (opt-003): 'clean' — the
+   * first full response validated whole; 'salvaged' — the
+   * first response failed validation and the brief was
+   * completed by keeping its valid sections and regenerating
+   * only the missing ones; 'full-regenerate-after-failure' —
+   * the named fallback (one more full call) produced the
+   * brief. Recorded on batch run records so the waste rate
+   * is measurable. Optional only so hand-built fixtures in
+   * older tests stay valid; the real paths always set it.
+   */
+  attemptOutcome?: GenerationAttemptOutcome;
+}
+
+export type GenerationAttemptOutcome = 'clean' | 'salvaged' | 'full-regenerate-after-failure';
+
+/**
+ * The salvage completion dependencies (opt-003), supplied by
+ * callers that can reach the per-section regenerate path
+ * (background.ts wires the real functions from
+ * regenerate.ts). brief.ts cannot import regenerate.ts (it
+ * imports this module), so the two functions arrive as
+ * injected deps — the same pattern as runSectionRegeneration
+ * and runBatchQueue. Without deps, a failed first response
+ * follows exactly the pre-opt-003 behaviour: one full retry.
+ */
+export interface SalvageDeps {
+  regenerateSection: (
+    apiKey: string,
+    model: string,
+    existing: Brief,
+    section: BriefSectionKey,
+    signals: PageSignals,
+    detections: Detection[],
+    news: NewsItem[],
+    seller: SellerProfile | null,
+    hiring: HiringSignals | null,
+    mode: BriefModeId,
+  ) => Promise<{ brief: Brief; stopReason: string | null }>;
+  validateSection: (
+    section: BriefSectionKey,
+    raw: string,
+  ) => { valid: boolean; value?: Record<string, unknown> };
 }
 
 interface AnthropicResponse {
@@ -540,12 +585,13 @@ export async function generateBriefWithSignals(
   seller: SellerProfile | null = null,
   hiring: HiringSignals | null = null,
   mode: BriefModeId = DEFAULT_BRIEF_MODE,
+  deps?: SalvageDeps,
 ): Promise<BriefGeneration> {
   // In-flight dedupe (opt-002): a concurrent full generation
   // for the same account + mode joins this one instead of
   // paying for a second API call.
   return libraryInFlight.run(generationKey.full(domainFor(signals.dom.url), mode), () =>
-    generateBriefWithSignalsOnce(apiKey, model, signals, detections, news, seller, hiring, mode),
+    generateBriefWithSignalsOnce(apiKey, model, signals, detections, news, seller, hiring, mode, deps),
   );
 }
 
@@ -558,6 +604,7 @@ async function generateBriefWithSignalsOnce(
   seller: SellerProfile | null = null,
   hiring: HiringSignals | null = null,
   mode: BriefModeId = DEFAULT_BRIEF_MODE,
+  deps?: SalvageDeps,
 ): Promise<BriefGeneration> {
   if (!apiKey) throw new Error('No Anthropic API key set. Open the extension options to add one.');
   const prompt = buildPrompt(signals, detections, news, seller, hiring, mode);
@@ -570,40 +617,114 @@ async function generateBriefWithSignalsOnce(
       `prompt-over-ceiling: assembled prompt is ~${promptTokens} tokens; with the ${BRIEF_MAX_OUTPUT_TOKENS}-token output ceiling it exceeds the ${BRIEF_MAX_TOTAL_TOKENS}-token total ceiling. No API call was made.`,
     );
   }
-  let lastError: unknown;
-  for (let attempt = 0; attempt < 2; attempt++) {
-    try {
-      const { text, stopReason } = await callAnthropic(apiKey, model, prompt);
-      const validation = validateBriefResponse(text);
-      if (!validation.valid || !validation.brief) {
-        throw new Error(`Invalid brief response: ${validation.failures.join(', ')}`);
-      }
-      // Stamp the current schema version: the model is not asked
-      // for the field (an omitted field parses as legacy 1 and must
-      // not fail for that reason alone), but a brief produced by
-      // the current code is a version-2 brief. The producing mode
-      // is stamped alongside it (inc-041): metadata on the payload,
-      // not a schema field — stored briefs are not re-validated on
-      // read, and legacy briefs without the stamp read mode: null.
-      // The freshness record (inc-044) is stamped the same way:
-      // the signal set this generation was actually built from,
-      // as metadata — legacy briefs read freshness-unknown.
-      const stamped: Brief = stampBriefFreshness(
-        stampBriefMode(
-          {
-            ...validation.brief,
-            schemaVersion: CURRENT_BRIEF_SCHEMA_VERSION,
-          },
-          mode,
-        ),
-        { detections, news, hiring },
+  // Stamp the current schema version: the model is not asked
+  // for the field (an omitted field parses as legacy 1 and must
+  // not fail for that reason alone), but a brief produced by
+  // the current code is a version-2 brief. The producing mode
+  // is stamped alongside it (inc-041): metadata on the payload,
+  // not a schema field — stored briefs are not re-validated on
+  // read, and legacy briefs without the stamp read mode: null.
+  // The freshness record (inc-044) is stamped the same way:
+  // the signal set this generation was actually built from,
+  // as metadata — legacy briefs read freshness-unknown.
+  const finish = (
+    validation: BriefValidationResult,
+    stopReason: string | null,
+    attemptOutcome: GenerationAttemptOutcome,
+  ): BriefGeneration => {
+    const stamped: Brief = stampBriefFreshness(
+      stampBriefMode(
+        {
+          ...validation.brief!,
+          schemaVersion: CURRENT_BRIEF_SCHEMA_VERSION,
+        },
+        mode,
+      ),
+      { detections, news, hiring },
+    );
+    return { brief: stamped, stopReason, validation: { ...validation, brief: stamped }, attemptOutcome };
+  };
+
+  /**
+   * The salvage completion (opt-003): keep the failed
+   * response's complete, individually valid sections verbatim
+   * and regenerate only the missing ones through the
+   * per-section path (the brief's governing mode is this
+   * generation's mode — the base is stamped with it, so the
+   * per-section mode governance sees a match). Returns null
+   * when nothing is salvageable or the assembled brief does
+   * not validate whole; throws when a per-section completion
+   * throws. Either way the caller falls back — once.
+   */
+  const completeBySalvage = async (text: string): Promise<BriefGeneration | null> => {
+    if (!deps) return null;
+    const { kept, missing } = salvageSections(text, (section, candidate) => {
+      const v = deps.validateSection(section, JSON.stringify(candidate));
+      return v.valid && v.value ? { valid: true, value: v.value } : { valid: false };
+    });
+    if (Object.keys(kept).length === 0) return null;
+    const overviewGroup = (kept.overview ?? {}) as Record<string, unknown>;
+    let current: Brief = stampBriefMode(
+      {
+        overview: overviewGroup.overview ?? '',
+        overviewRefs: overviewGroup.overviewRefs ?? [],
+        overviewStackRefs: overviewGroup.overviewStackRefs ?? [],
+        overviewBasis: overviewGroup.overviewBasis ?? 'site',
+        talkingPoints: kept.talkingPoints ?? [],
+        risks: kept.risks ?? [],
+        opportunities: kept.opportunities ?? [],
+      } as unknown as Brief,
+      mode,
+    );
+    let lastStopReason: string | null = null;
+    for (const section of missing) {
+      const result = await deps.regenerateSection(
+        apiKey,
+        model,
+        current,
+        section,
+        signals,
+        detections,
+        news,
+        seller,
+        hiring,
+        mode,
       );
-      return { brief: stamped, stopReason, validation: { ...validation, brief: stamped } };
-    } catch (e) {
-      lastError = e;
+      current = result.brief;
+      lastStopReason = result.stopReason;
     }
+    const validation = validateBriefResponse(JSON.stringify(current));
+    if (!validation.valid || !validation.brief) return null;
+    return finish(validation, lastStopReason, 'salvaged');
+  };
+
+  // Attempt 1: the full generation.
+  try {
+    const { text, stopReason } = await callAnthropic(apiKey, model, prompt);
+    const validation = validateBriefResponse(text);
+    if (validation.valid && validation.brief) {
+      return finish(validation, stopReason, 'clean');
+    }
+    // The response arrived but failed validation: salvage
+    // what is complete before paying for anything more. (An
+    // API/network error throws out of callAnthropic instead —
+    // there is no output to salvage, and the fallback below
+    // handles it exactly as the pre-opt-003 retry did.)
+    const salvaged = await completeBySalvage(text).catch(() => null);
+    if (salvaged) return salvaged;
+  } catch {
+    // Fall through to the named fallback.
   }
-  throw lastError instanceof Error ? lastError : new Error(String(lastError));
+  // FALLBACK — fallbackFullRegeneration (opt-003's named
+  // path; pre-opt-003 behaviour): exactly one more full call.
+  // If it validates, the brief is the fallback's; if not, its
+  // failure is thrown — no third attempt shape, no loop.
+  const { text, stopReason } = await callAnthropic(apiKey, model, prompt);
+  const validation = validateBriefResponse(text);
+  if (!validation.valid || !validation.brief) {
+    throw new Error(`Invalid brief response: ${validation.failures.join(', ')}`);
+  }
+  return finish(validation, stopReason, 'full-regenerate-after-failure');
 }
 
 /**
@@ -619,6 +740,7 @@ export async function generateBrief(
   seller: SellerProfile | null = null,
   hiring: HiringSignals | null = null,
   mode: BriefModeId = DEFAULT_BRIEF_MODE,
+  deps?: SalvageDeps,
 ): Promise<Brief> {
   const { brief } = await generateBriefWithSignals(
     apiKey,
@@ -629,6 +751,7 @@ export async function generateBrief(
     seller,
     hiring,
     mode,
+    deps,
   );
   return brief;
 }

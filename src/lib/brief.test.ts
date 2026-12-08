@@ -9,10 +9,16 @@ import {
   generateBrief,
   generateBriefWithSignals,
   validateBriefResponse,
+  type SalvageDeps,
 } from './brief';
 import { briefFreshnessOf } from './freshness';
 import { briefModeOf, briefModeTableVersionOf } from './modes';
-import type { PageSignals } from './types';
+import {
+  buildSectionPrompt,
+  regenerateBriefSection,
+  validateSectionResponse,
+} from './regenerate';
+import type { Detection, NewsItem, PageSignals } from './types';
 
 describe('BriefSchema', () => {
   it('accepts a valid brief', () => {
@@ -848,5 +854,162 @@ describe('grounding fields', () => {
     });
     expect(parsed.talkingPoints[0].basis).toBe('stack');
     expect(parsed.talkingPoints[0].stackRefs).toEqual([0]);
+  });
+});
+
+describe('partial-output salvage (opt-003)', () => {
+  const signals: PageSignals = {
+    dom: {
+      url: 'https://example.com/',
+      title: 'Example',
+      metaDescription: null,
+      generator: null,
+      visibleText: 'We sell widgets.',
+      ogTags: {},
+      scriptSrcs: [],
+      linkHrefs: [],
+      cookieNames: [],
+    },
+    mainWorld: null,
+    collectedAt: 0,
+  };
+  const detections: Detection[] = [];
+  const news: NewsItem[] = [{ title: 'T', link: 'https://n.example/1', source: null, pubDate: null }];
+
+  // The production wiring (background.ts SALVAGE_DEPS), mirrored.
+  const DEPS: SalvageDeps = {
+    regenerateSection: (apiKey, model, existing, section, sig, det, n, seller, hiring, mode) =>
+      regenerateBriefSection(apiKey, model, existing, section, sig, det, n, seller, hiring, mode),
+    validateSection: (section, raw) => {
+      const v = validateSectionResponse(section, raw);
+      return { valid: v.valid, value: v.value ?? undefined };
+    },
+  };
+
+  const FULL = {
+    overview: 'Example sells widgets.',
+    overviewRefs: [0],
+    overviewStackRefs: [],
+    overviewBasis: 'site',
+    talkingPoints: [{ point: 'Ask about widgets.', sourceRefs: [0], stackRefs: [], basis: 'news' }],
+    risks: [{ point: 'Churn risk looms.', sourceRefs: [0], stackRefs: [], basis: 'inference' }],
+    opportunities: [{ point: 'Expansion opening.', sourceRefs: [0], stackRefs: [], basis: 'news' }],
+  };
+  const fullText = JSON.stringify(FULL);
+  const truncatedText = fullText.slice(0, fullText.indexOf('Expansion') + 3);
+  const OPPORTUNITIES_SECTION = JSON.stringify({
+    opportunities: [{ point: 'Regenerated opening.', sourceRefs: [0], stackRefs: [], basis: 'news' }],
+  });
+  const validText = JSON.stringify({
+    overview: 'Example sells widgets.',
+    overviewRefs: [0],
+    talkingPoints: [{ point: 'Ask about widgets.', sourceRefs: [0] }],
+  });
+
+  function mockQueue(responses: Array<{ text: string; stopReason?: string | null }>) {
+    const prompts: string[] = [];
+    const fetchFn = vi.fn(async (_url: unknown, init?: { body?: string }) => {
+      const next = responses.shift();
+      if (!next) throw new Error('mock exhausted');
+      if (init?.body) {
+        const body = JSON.parse(init.body) as { messages: Array<{ content: string }> };
+        prompts.push(body.messages[0].content);
+      }
+      return {
+        ok: true,
+        json: async () => ({
+          content: [{ type: 'text', text: next.text }],
+          stop_reason: next.stopReason ?? 'end_turn',
+        }),
+        text: async () => '',
+      };
+    });
+    vi.stubGlobal('fetch', fetchFn);
+    return { fetchFn, prompts };
+  }
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('clean: a valid first response is marked clean with exactly one call', async () => {
+    const { fetchFn } = mockQueue([{ text: validText }]);
+    const gen = await generateBriefWithSignals('key', 'model', signals, detections, news, null, null, 'standard', DEPS);
+    expect(gen.attemptOutcome).toBe('clean');
+    expect(fetchFn).toHaveBeenCalledTimes(1);
+  });
+
+  it('truncated with N-1 complete sections: only the missing section is re-called; kept sections are byte-identical', async () => {
+    const { fetchFn } = mockQueue([
+      { text: truncatedText, stopReason: 'max_tokens' },
+      { text: OPPORTUNITIES_SECTION },
+    ]);
+    const gen = await generateBriefWithSignals('key', 'model', signals, detections, news, null, null, 'standard', DEPS);
+    expect(fetchFn).toHaveBeenCalledTimes(2);
+    expect(gen.attemptOutcome).toBe('salvaged');
+    // Kept sections are the fixture's own values, verbatim.
+    expect(gen.brief.overview).toBe(FULL.overview);
+    expect(gen.brief.overviewRefs).toEqual(FULL.overviewRefs);
+    expect(gen.brief.talkingPoints).toEqual(FULL.talkingPoints);
+    expect(gen.brief.risks).toEqual(FULL.risks);
+    // The missing section came from the per-section path.
+    expect(gen.brief.opportunities[0].point).toBe('Regenerated opening.');
+    expect(validateBriefResponse(JSON.stringify(gen.brief)).valid).toBe(true);
+  });
+
+  it('zero salvageable sections: exactly one full regenerate (today\u2019s behaviour), marked as the fallback', async () => {
+    const { fetchFn } = mockQueue([{ text: '{"overview":"Example sells wid' }, { text: validText }]);
+    const gen = await generateBriefWithSignals('key', 'model', signals, detections, news, null, null, 'standard', DEPS);
+    expect(fetchFn).toHaveBeenCalledTimes(2);
+    expect(gen.attemptOutcome).toBe('full-regenerate-after-failure');
+    expect(gen.brief.overview).toBe('Example sells widgets.');
+  });
+
+  it('a failing per-section completion fires the named fallback exactly once — no unbounded retry', async () => {
+    const { fetchFn } = mockQueue([
+      { text: truncatedText, stopReason: 'max_tokens' },
+      { text: 'not json' },
+      { text: 'still not json' },
+      { text: validText },
+    ]);
+    const gen = await generateBriefWithSignals('key', 'model', signals, detections, news, null, null, 'standard', DEPS);
+    // 1 full + 2 section attempts (the regenerator's own retry) + 1 fallback full.
+    expect(fetchFn).toHaveBeenCalledTimes(4);
+    expect(gen.attemptOutcome).toBe('full-regenerate-after-failure');
+  });
+
+  it('when the fallback also fails validation, the generation throws — no third attempt shape', async () => {
+    const { fetchFn } = mockQueue([
+      { text: truncatedText, stopReason: 'max_tokens' },
+      { text: 'not json' },
+      { text: 'still not json' },
+      { text: '{"overview": 42}' },
+    ]);
+    await expect(
+      generateBriefWithSignals('key', 'model', signals, detections, news, null, null, 'standard', DEPS),
+    ).rejects.toThrow('Invalid brief response');
+    expect(fetchFn).toHaveBeenCalledTimes(4);
+  });
+
+  it('mode governance: the salvage completion runs under the generation\u2019s mode (executive prompts, not standard)', async () => {
+    const { fetchFn, prompts } = mockQueue([
+      { text: truncatedText, stopReason: 'max_tokens' },
+      { text: OPPORTUNITIES_SECTION },
+    ]);
+    const gen = await generateBriefWithSignals('key', 'model', signals, detections, news, null, null, 'executive', DEPS);
+    expect(gen.attemptOutcome).toBe('salvaged');
+    expect(fetchFn).toHaveBeenCalledTimes(2);
+    expect(prompts[1]).toBe(
+      buildSectionPrompt('opportunities', signals, detections, news, null, null, 'executive'),
+    );
+    expect(briefModeOf(gen.brief)).toBe('executive');
+  });
+
+  it('without salvage deps, a failed first response follows the pre-opt-003 path exactly (one full retry)', async () => {
+    const { fetchFn } = mockQueue([{ text: truncatedText, stopReason: 'max_tokens' }, { text: validText }]);
+    const gen = await generateBriefWithSignals('key', 'model', signals, detections, news);
+    expect(fetchFn).toHaveBeenCalledTimes(2);
+    expect(gen.attemptOutcome).toBe('full-regenerate-after-failure');
+    expect(gen.brief.overview).toBe('Example sells widgets.');
   });
 });

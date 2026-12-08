@@ -26,13 +26,14 @@ import {
   signalsFromHtml,
   type BatchState,
 } from '../lib/batch';
-import { generateBrief, generateBriefWithSignals } from '../lib/brief';
+import { generateBrief, generateBriefWithSignals, type SalvageDeps } from '../lib/brief';
 import { createInFlightRegistry, generationKey } from '../lib/in-flight';
 import { DEFAULT_BRIEF_MODE, briefModeOf, type BriefModeId } from '../lib/modes';
 import {
   regenerateAllSections,
   regenerateBriefSection,
   runSectionRegeneration,
+  validateSectionResponse,
 } from '../lib/regenerate';
 import { runBatchRegeneration } from '../lib/batch-regenerate';
 import { diffAgainstSavedBrief } from '../lib/diff';
@@ -181,6 +182,25 @@ const BATCH_ALARM = 'batch-resume';
  */
 const handlerInFlight = createInFlightRegistry();
 
+/**
+ * Salvage deps for full generations (opt-003): the real
+ * per-section regenerate path and section validator from
+ * regenerate.ts, injected into generateBrief /
+ * generateBriefWithSignals (brief.ts cannot import
+ * regenerate.ts — it imports brief.ts). The section regen
+ * adapter takes the generation's mode as the requested mode;
+ * the salvage base is stamped with that same mode, so the
+ * per-section mode governance sees a match.
+ */
+const SALVAGE_DEPS: SalvageDeps = {
+  regenerateSection: (apiKey, model, existing, section, signals, detections, news, seller, hiring, mode) =>
+    regenerateBriefSection(apiKey, model, existing, section, signals, detections, news, seller, hiring, mode),
+  validateSection: (section, raw) => {
+    const v = validateSectionResponse(section, raw);
+    return { valid: v.valid, value: v.value ?? undefined };
+  },
+};
+
 /** Fetch a domain's HTML and build partial signals + detections + news + hiring. */
 async function collectFromHtml(domain: string) {
   const res = await fetch(`https://${domain}/`, { redirect: 'follow' });
@@ -222,6 +242,7 @@ async function researchDomain(domain: string, mode?: BriefModeId): Promise<RunOu
     sellerProfile,
     hiring,
     mode,
+    SALVAGE_DEPS,
   );
   const brief = generation.brief;
   const outcome = classifyBatchGeneration(generation, news.length, detections.length);
@@ -465,6 +486,7 @@ export default defineBackground(() => {
             sellerProfile,
             msg.hiring,
             msg.mode,
+            SALVAGE_DEPS,
           );
           // Cache the completed brief per domain (best-effort).
           const domain = domainFor(msg.signals.dom.url);

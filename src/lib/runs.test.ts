@@ -48,6 +48,17 @@ const failedOutcome: RunOutcome = {
 };
 
 describe('runs store CRUD', () => {
+  it('persists the attempt-outcome marker on the record when the outcome carries one (opt-003)', async () => {
+    const salvagedOutcome: RunOutcome = { ...okOutcome, attemptOutcome: 'salvaged' };
+    const record = await recordRun('acme.com', salvagedOutcome, 1_000);
+    expect(record.attemptOutcome).toBe('salvaged');
+    const runs = await listRuns();
+    expect(runs[0].attemptOutcome).toBe('salvaged');
+    // A record whose outcome has no marker keeps the field absent.
+    const plain = await recordRun('plain.com', okOutcome, 2_000);
+    expect('attemptOutcome' in plain).toBe(false);
+  });
+
   it('records a run and lists it back with the outcome verbatim', async () => {
     const record = await recordRun('acme.com', okOutcome, 1_000);
     expect(record.domain).toBe('acme.com');

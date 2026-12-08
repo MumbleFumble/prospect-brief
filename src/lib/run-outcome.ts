@@ -1,4 +1,4 @@
-import type { Brief } from './brief';
+import type { Brief, GenerationAttemptOutcome } from './brief';
 
 /**
  * Run outcomes (v0.4 "trustworthy runs", step 1).
@@ -42,6 +42,15 @@ export interface RunOutcome {
   reason: RunReasonCode;
   /** Human-readable, names the evidence behind the classification. */
   detail: string;
+  /**
+   * How the generation that produced this outcome completed
+   * (opt-003): clean / salvaged / full-regenerate-after-
+   * failure. Carried from the BriefGeneration by the batch
+   * classifier and persisted on the run record so the waste
+   * rate is measurable. Absent for outcomes that did not come
+   * from a generation (errors, skips).
+   */
+  attemptOutcome?: GenerationAttemptOutcome;
 }
 
 /**
