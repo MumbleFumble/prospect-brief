@@ -34,7 +34,7 @@ No data is sent to any other third party. There is no backend server operated by
 
 - No analytics, telemetry, or user tracking of any kind.
 - No advertising.
-- We do not sell, share, or disclose your data to anyone except as described above (Anthropic for brief generation, Google News for headlines, and the job-board APIs for hiring signals).
+- We do not sell, share, or disclose your data to anyone except as described above (your active provider — Anthropic, OpenAI, or Google — for brief generation, Google News for headlines, and the job-board APIs for hiring signals).
 
 ## Data retention
 
