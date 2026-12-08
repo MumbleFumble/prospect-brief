@@ -51,4 +51,16 @@ describe('wxt.config.ts manifest permissions (pinned to the v0.4.0 built manifes
   it('declares no optional_permissions (none existed in v0.4.0)', () => {
     expect(config).not.toContain('optional_permissions');
   });
+
+  it('declares exactly the ak-001 optional host permissions for the new providers', () => {
+    // Deliberate, owner-directed change (ak-001): the static
+    // permissions and host_permissions above remain pinned to
+    // v0.4.0; the ONLY manifest addition is the optional host
+    // patterns for the two new provider APIs, requested at
+    // configure time and never granted at install.
+    expect(extractArray(config, 'optional_host_permissions')).toEqual([
+      'https://api.openai.com/*',
+      'https://generativelanguage.googleapis.com/*',
+    ]);
+  });
 });

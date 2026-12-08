@@ -1,9 +1,21 @@
 import { useEffect, useState } from 'react';
+import { PROVIDERS, PROVIDER_IDS, type ProviderId } from '../../lib/providers';
+import {
+  getActiveProvider,
+  getAllProviderKeys,
+  getAllProviderModels,
+  setActiveProvider,
+  setProviderKey,
+  setProviderModel,
+} from '../../lib/provider-settings';
 import { DEFAULT_MODEL, getSettings, saveSettings, type SellerProfile } from '../../lib/settings';
 
 export default function App() {
   const [apiKey, setApiKey] = useState('');
   const [model, setModel] = useState(DEFAULT_MODEL);
+  const [activeProvider, setActiveProviderState] = useState<ProviderId>('anthropic');
+  const [extraKeys, setExtraKeys] = useState<Record<string, string>>({ openai: '', google: '' });
+  const [extraModels, setExtraModels] = useState<Record<string, string>>({ openai: '', google: '' });
   const [whatYouSell, setWhatYouSell] = useState('');
   const [idealCustomer, setIdealCustomer] = useState('');
   const [valueProps, setValueProps] = useState<string[]>(['', '', '']);
@@ -22,6 +34,13 @@ export default function App() {
       setValueProps(vp.slice(0, 3));
       setCompetitors(s.sellerProfile.competitors.join(', '));
       setLoaded(true);
+    });
+    getActiveProvider().then(setActiveProviderState);
+    getAllProviderKeys().then((keys) => {
+      setExtraKeys({ openai: keys.openai, google: keys.google });
+    });
+    getAllProviderModels().then((models) => {
+      setExtraModels({ openai: models.openai, google: models.google });
     });
   }, []);
 
@@ -45,6 +64,24 @@ export default function App() {
       model: model.trim() || DEFAULT_MODEL,
       sellerProfile: profile,
     });
+    // Provider settings (ak-001): the active provider plus
+    // each non-Anthropic provider's key and model override.
+    // Configuring a provider (a non-empty key) is the moment
+    // its API host is requested as an optional permission —
+    // best-effort: the request never blocks saving, and a
+    // refusal is surfaced by generation later, not hidden.
+    await setActiveProvider(activeProvider);
+    for (const id of PROVIDER_IDS) {
+      if (id === 'anthropic') continue;
+      const key = (extraKeys[id] ?? '').trim();
+      await setProviderKey(id, key);
+      await setProviderModel(id, (extraModels[id] ?? '').trim());
+      if (key && typeof chrome !== 'undefined' && chrome.permissions?.request) {
+        await chrome.permissions
+          .request({ origins: [PROVIDERS[id].hostPermission] })
+          .catch(() => false);
+      }
+    }
     setSaved(true);
     setTimeout(() => setSaved(false), 2000);
   }
@@ -85,6 +122,51 @@ export default function App() {
           />
         </label>
         <p className="hint">Default: {DEFAULT_MODEL}</p>
+
+        <h2>API providers</h2>
+        <p className="hint">
+          One key per provider, stored only in this browser (chrome.storage.local). Each key is
+          only ever sent to its own provider&apos;s API. Clearing a key field and saving removes
+          that key.
+        </p>
+        <label>
+          Active provider
+          <select
+            value={activeProvider}
+            onChange={(e) => setActiveProviderState(e.target.value as ProviderId)}
+          >
+            {PROVIDER_IDS.map((id) => (
+              <option key={id} value={id}>
+                {PROVIDERS[id].label}
+              </option>
+            ))}
+          </select>
+        </label>
+        {PROVIDER_IDS.filter((id) => id !== 'anthropic').map((id) => (
+          <div key={id}>
+            <label>
+              {PROVIDERS[id].label} API key
+              <input
+                type="password"
+                value={extraKeys[id] ?? ''}
+                onChange={(e) => setExtraKeys((prev) => ({ ...prev, [id]: e.target.value }))}
+                placeholder={PROVIDERS[id].keyPlaceholder}
+                autoComplete="off"
+                spellCheck={false}
+              />
+            </label>
+            <label>
+              {PROVIDERS[id].label} model (optional)
+              <input
+                type="text"
+                value={extraModels[id] ?? ''}
+                onChange={(e) => setExtraModels((prev) => ({ ...prev, [id]: e.target.value }))}
+                placeholder={PROVIDERS[id].defaultModel}
+                spellCheck={false}
+              />
+            </label>
+          </div>
+        ))}
 
         <h2>Your seller profile</h2>
         <p className="hint">

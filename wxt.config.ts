@@ -14,6 +14,15 @@ export default defineConfig({
       'https://api.anthropic.com/*',
       'https://news.google.com/*',
     ],
+    // Optional, requested at configure time only (ak-001):
+    // the two NEW provider API hosts. Anthropic's host is
+    // already a static host permission above. These are NOT
+    // granted at install; the options page requests the one
+    // host for the provider being configured.
+    optional_host_permissions: [
+      'https://api.openai.com/*',
+      'https://generativelanguage.googleapis.com/*',
+    ],
     side_panel: {
       default_path: 'sidepanel/index.html',
     },

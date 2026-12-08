@@ -1,6 +1,6 @@
 # Privacy Policy — Prospect Brief
 
-**Last updated:** November 25, 2026
+**Last updated:** December 7, 2026
 
 Prospect Brief is a Chrome extension that generates one-page sales briefs for company websites. This policy explains what data the extension handles and how.
 
@@ -9,6 +9,7 @@ Prospect Brief is a Chrome extension that generates one-page sales briefs for co
 All of the following stays on your device, in your browser's storage for this extension:
 
 - **Anthropic API key, model choice, and seller profile.** Stored in `chrome.storage.local` when you enter them in the extension's Options page (settings keys `apiKey`, `model`, `sellerProfile`). The seller profile is the text you enter about what you sell, your ideal customer, your value props, and competitor names. The API key is never hardcoded, never committed to source code, and never sent anywhere except `api.anthropic.com`.
+- **Additional provider keys and selection.** The Options page also lets you store one API key each for OpenAI and Google, your active-provider selection, and per-provider model overrides (storage keys `providerKeys`, `activeProvider`, `providerModels`), all in `chrome.storage.local` only — never synced. Each key is only ever sent to its own provider's API endpoint; in the current version generation still runs through Anthropic, so the OpenAI and Google keys are stored and sent nowhere.
 - **Cached briefs.** Completed briefs are cached per-domain in `chrome.storage.local` (key `brief:<domain>`, including the brief, the collected page signals, detections, news, and hiring signals) for 24 hours to avoid repeat API calls. A stale entry is removed the next time it is read. You can clear a domain's cache anytime with the Regenerate button.
 - **Saved briefs.** Every generated brief is also saved to a history list in `chrome.storage.local` (key `saved:briefs`). Saved briefs do not expire; the list is capped at the 100 most recent (one per domain). You can delete individual saved briefs or clear the list.
 - **Account records.** Briefs and research are kept as account records in an IndexedDB database named `prospect-brief` (object store `accounts`, keyed by domain). Each record holds the latest brief, timestamped signal snapshots (detections, news, and hiring signals; capped at the 10 most recent per account), a pipeline status, any notes you write, a log of outreach touches you draft or mark sent, and — for watched accounts — the watch state and change events. Account records persist until you delete the account or uninstall the extension. A one-time migration flag (`accounts:migrated:v1` in `chrome.storage.local`) records that your pre-v0.3 saved briefs were converted into account records; the old saved-briefs list is left in place.
