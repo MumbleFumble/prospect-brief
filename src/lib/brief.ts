@@ -7,6 +7,7 @@ import { findCompetitors } from './competitors';
 import { stampBriefFreshness } from './freshness';
 import { generationKey, libraryInFlight } from './in-flight';
 import type { BriefSectionKey } from './regenerate';
+import { callProvider, missingKeyError, type ProviderId } from './providers';
 import { salvageSections } from './salvage';
 import {
   DEFAULT_BRIEF_MODE,
@@ -519,6 +520,7 @@ export interface SalvageDeps {
     seller: SellerProfile | null,
     hiring: HiringSignals | null,
     mode: BriefModeId,
+    provider: ProviderId,
   ) => Promise<{ brief: Brief; stopReason: string | null }>;
   validateSection: (
     section: BriefSectionKey,
@@ -571,6 +573,39 @@ export async function callAnthropic(
 }
 
 /**
+ * The generation call every brief path runs through
+ * (ak-002): the ACTIVE provider's adapter, that provider's
+ * key and model only. Anthropic keeps the original
+ * callAnthropic (byte-parity fixture in providers.test.ts);
+ * the other providers go through providers.callProvider.
+ * No fallback between providers, ever.
+ */
+export async function callGenerationModel(
+  provider: ProviderId,
+  apiKey: string,
+  model: string,
+  prompt: string,
+  schema?: Record<string, unknown>,
+): Promise<{ text: string; stopReason: string | null }> {
+  if (provider === 'anthropic') {
+    return schema !== undefined
+      ? callAnthropic(apiKey, model, prompt, schema)
+      : callAnthropic(apiKey, model, prompt);
+  }
+  // The full-generation call carries the brief schema by
+  // default exactly as callAnthropic does; per-section calls
+  // always pass their section schema explicitly.
+  return callProvider(
+    provider,
+    apiKey,
+    model,
+    prompt,
+    BRIEF_MAX_OUTPUT_TOKENS,
+    schema ?? BRIEF_JSON_SCHEMA,
+  );
+}
+
+/**
  * Generate the structured brief, surfacing the run signals.
  * Retries once if the model returns invalid JSON or fails schema
  * validation — the same retry behaviour generateBrief has always
@@ -586,12 +621,13 @@ export async function generateBriefWithSignals(
   hiring: HiringSignals | null = null,
   mode: BriefModeId = DEFAULT_BRIEF_MODE,
   deps?: SalvageDeps,
+  provider: ProviderId = 'anthropic',
 ): Promise<BriefGeneration> {
   // In-flight dedupe (opt-002): a concurrent full generation
   // for the same account + mode joins this one instead of
   // paying for a second API call.
-  return libraryInFlight.run(generationKey.full(domainFor(signals.dom.url), mode), () =>
-    generateBriefWithSignalsOnce(apiKey, model, signals, detections, news, seller, hiring, mode, deps),
+  return libraryInFlight.run(generationKey.full(domainFor(signals.dom.url), mode, provider), () =>
+    generateBriefWithSignalsOnce(apiKey, model, signals, detections, news, seller, hiring, mode, deps, provider),
   );
 }
 
@@ -605,8 +641,9 @@ async function generateBriefWithSignalsOnce(
   hiring: HiringSignals | null = null,
   mode: BriefModeId = DEFAULT_BRIEF_MODE,
   deps?: SalvageDeps,
+  provider: ProviderId = 'anthropic',
 ): Promise<BriefGeneration> {
-  if (!apiKey) throw new Error('No Anthropic API key set. Open the extension options to add one.');
+  if (!apiKey) throw missingKeyError(provider);
   const prompt = buildPrompt(signals, detections, news, seller, hiring, mode);
   // Pre-send ceiling guard: fail loudly by name BEFORE any API
   // call if the assembled prompt plus the output ceiling exceeds
@@ -689,6 +726,7 @@ async function generateBriefWithSignalsOnce(
         seller,
         hiring,
         mode,
+        provider,
       );
       current = result.brief;
       lastStopReason = result.stopReason;
@@ -700,7 +738,7 @@ async function generateBriefWithSignalsOnce(
 
   // Attempt 1: the full generation.
   try {
-    const { text, stopReason } = await callAnthropic(apiKey, model, prompt);
+    const { text, stopReason } = await callGenerationModel(provider, apiKey, model, prompt);
     const validation = validateBriefResponse(text);
     if (validation.valid && validation.brief) {
       return finish(validation, stopReason, 'clean');
@@ -719,7 +757,7 @@ async function generateBriefWithSignalsOnce(
   // path; pre-opt-003 behaviour): exactly one more full call.
   // If it validates, the brief is the fallback's; if not, its
   // failure is thrown — no third attempt shape, no loop.
-  const { text, stopReason } = await callAnthropic(apiKey, model, prompt);
+  const { text, stopReason } = await callGenerationModel(provider, apiKey, model, prompt);
   const validation = validateBriefResponse(text);
   if (!validation.valid || !validation.brief) {
     throw new Error(`Invalid brief response: ${validation.failures.join(', ')}`);
@@ -741,6 +779,7 @@ export async function generateBrief(
   hiring: HiringSignals | null = null,
   mode: BriefModeId = DEFAULT_BRIEF_MODE,
   deps?: SalvageDeps,
+  provider: ProviderId = 'anthropic',
 ): Promise<Brief> {
   const { brief } = await generateBriefWithSignals(
     apiKey,
@@ -752,6 +791,7 @@ export async function generateBrief(
     hiring,
     mode,
     deps,
+    provider,
   );
   return brief;
 }

@@ -4,7 +4,7 @@ import {
   BRIEF_MAX_TOTAL_TOKENS,
   BriefSchema,
   buildPromptContext,
-  callAnthropic,
+  callGenerationModel,
   CURRENT_BRIEF_SCHEMA_VERSION,
   estimateTokens,
   toStructuredOutputSchema,
@@ -21,6 +21,7 @@ import {
   type BriefModeId,
 } from './modes';
 import { companyQueryFor } from './news';
+import { missingKeyError, type ProviderId } from './providers';
 import { findSectionRefFailure } from './run-outcome';
 import type { SavedBrief } from './saved';
 import type { SellerProfile, Settings } from './settings';
@@ -376,8 +377,9 @@ export async function regenerateBriefSection(
   seller: SellerProfile | null = null,
   hiring: HiringSignals | null = null,
   requestedMode?: BriefModeId,
+  provider: ProviderId = 'anthropic',
 ): Promise<SectionRegeneration> {
-  if (!apiKey) throw new Error('No Anthropic API key set. Open the extension options to add one.');
+  if (!apiKey) throw missingKeyError(provider);
   // Mode governance runs BEFORE the dedupe join (opt-002): a
   // mismatched request must fail by name, never silently join
   // an in-flight regeneration of another mode.
@@ -385,7 +387,7 @@ export async function regenerateBriefSection(
   // In-flight dedupe: a concurrent regeneration of the same
   // account + section + mode joins this one — one API call.
   return libraryInFlight.run(
-    generationKey.section(domainFor(signals.dom.url), section, mode),
+    generationKey.section(domainFor(signals.dom.url), section, mode, provider),
     () =>
       regenerateBriefSectionOnce(
         apiKey,
@@ -398,6 +400,7 @@ export async function regenerateBriefSection(
         seller,
         hiring,
         mode,
+        provider,
       ),
   );
 }
@@ -413,6 +416,7 @@ async function regenerateBriefSectionOnce(
   seller: SellerProfile | null = null,
   hiring: HiringSignals | null = null,
   mode: BriefModeId = DEFAULT_BRIEF_MODE,
+  provider: ProviderId = 'anthropic',
 ): Promise<SectionRegeneration> {
   const prompt = buildSectionPrompt(section, signals, detections, news, seller, hiring, mode);
   const promptTokens = estimateTokens(prompt);
@@ -425,7 +429,8 @@ async function regenerateBriefSectionOnce(
   let lastError: unknown;
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
-      const { text, stopReason } = await callAnthropic(
+      const { text, stopReason } = await callGenerationModel(
+        provider,
         apiKey,
         model,
         prompt,
@@ -511,6 +516,7 @@ export async function regenerateAllSections(
   seller: SellerProfile | null = null,
   hiring: HiringSignals | null = null,
   requestedMode?: BriefModeId,
+  provider: ProviderId = 'anthropic',
 ): Promise<BatchRegeneration> {
   // Mode governance (inc-042): checked ONCE, up front — a
   // mismatched request fails by name before any section runs
@@ -521,8 +527,8 @@ export async function regenerateAllSections(
   // regeneration for the same account + mode joins this one.
   // Its inner per-section calls use their own section keys,
   // so there is no self-join.
-  return libraryInFlight.run(generationKey.allSections(domainFor(signals.dom.url), mode), () =>
-    regenerateAllSectionsOnce(apiKey, model, existing, signals, detections, news, seller, hiring),
+  return libraryInFlight.run(generationKey.allSections(domainFor(signals.dom.url), mode, provider), () =>
+    regenerateAllSectionsOnce(apiKey, model, existing, signals, detections, news, seller, hiring, provider),
   );
 }
 
@@ -535,6 +541,7 @@ async function regenerateAllSectionsOnce(
   news: NewsItem[],
   seller: SellerProfile | null = null,
   hiring: HiringSignals | null = null,
+  provider: ProviderId = 'anthropic',
 ): Promise<BatchRegeneration> {
   let current = existing;
   const stopReasons = {} as Record<BriefSectionKey, string | null>;
@@ -555,6 +562,7 @@ async function regenerateAllSectionsOnce(
         seller,
         hiring,
         storedModeOf(current),
+        provider,
       );
       current = result.brief;
       stopReasons[section] = result.stopReason;

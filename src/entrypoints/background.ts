@@ -41,7 +41,13 @@ import { type RunOutcome } from '../lib/run-outcome';
 import { getLatestBatchSummary, listRunsForDomain, recordRun } from '../lib/runs';
 import { generateOutreach } from '../lib/outreach';
 import { generateSequence } from '../lib/sequences';
-import { getSettings } from '../lib/settings';
+import {
+  getActiveProvider,
+  getProviderKey,
+  getProviderModel,
+} from '../lib/provider-settings';
+import { missingKeyError, type ProviderId } from '../lib/providers';
+import { getSettings, type SellerProfile } from '../lib/settings';
 import { domainFor, getCachedBrief, setCachedBrief, clearCachedBrief } from '../lib/cache';
 import type { Brief } from '../lib/brief';
 import type { HiringSignals } from '../lib/hiring';
@@ -193,13 +199,39 @@ const handlerInFlight = createInFlightRegistry();
  * per-section mode governance sees a match.
  */
 const SALVAGE_DEPS: SalvageDeps = {
-  regenerateSection: (apiKey, model, existing, section, signals, detections, news, seller, hiring, mode) =>
-    regenerateBriefSection(apiKey, model, existing, section, signals, detections, news, seller, hiring, mode),
+  // The adapter forwards the mode AND the provider brief.ts
+  // passes in (ak-002): the salvage completion runs on the
+  // same provider as the generation it completes.
+  regenerateSection: (apiKey, model, existing, section, signals, detections, news, seller, hiring, mode, provider) =>
+    regenerateBriefSection(apiKey, model, existing, section, signals, detections, news, seller, hiring, mode, provider),
   validateSection: (section, raw) => {
     const v = validateSectionResponse(section, raw);
     return { valid: v.valid, value: v.value ?? undefined };
   },
 };
+
+/**
+ * The active provider's generation config (ak-002): the
+ * provider selected in settings, ITS stored key and ITS
+ * model (override else adapter default) — never another
+ * provider's. The seller profile still comes from the
+ * existing settings.
+ */
+async function generationConfig(): Promise<{
+  provider: ProviderId;
+  apiKey: string;
+  model: string;
+  sellerProfile: SellerProfile;
+}> {
+  const provider = await getActiveProvider();
+  const { sellerProfile } = await getSettings();
+  return {
+    provider,
+    apiKey: await getProviderKey(provider),
+    model: await getProviderModel(provider),
+    sellerProfile,
+  };
+}
 
 /** Fetch a domain's HTML and build partial signals + detections + news + hiring. */
 async function collectFromHtml(domain: string) {
@@ -228,8 +260,8 @@ async function collectFromHtml(domain: string) {
  * brief, but comes back partial — never a silent success.
  */
 async function researchDomain(domain: string, mode?: BriefModeId): Promise<RunOutcome> {
-  const { apiKey, model, sellerProfile } = await getSettings();
-  if (!apiKey) throw new Error('No Anthropic API key set. Open the extension options to add one.');
+  const { provider, apiKey, model, sellerProfile } = await generationConfig();
+  if (!apiKey) throw missingKeyError(provider);
 
   const { signals, detections, company, news, hiring } = await collectFromHtml(domain);
 
@@ -243,6 +275,7 @@ async function researchDomain(domain: string, mode?: BriefModeId): Promise<RunOu
     hiring,
     mode,
     SALVAGE_DEPS,
+    provider,
   );
   const brief = generation.brief;
   const outcome = classifyBatchGeneration(generation, news.length, detections.length);
@@ -471,22 +504,25 @@ export default defineBackground(() => {
       // (one API call, one persist) — this is also what makes
       // a panel reopened mid-generation await the in-flight
       // brief instead of paying for a second generation.
-      handlerInFlight
-        .run(
-          generationKey.full(domainFor(msg.signals.dom.url), msg.mode ?? DEFAULT_BRIEF_MODE),
+      // The provider joins the key (ak-002): a duplicate for a
+      // DIFFERENT provider never joins this generation.
+      (async () => {
+        const cfg = await generationConfig();
+        return handlerInFlight.run(
+          generationKey.full(domainFor(msg.signals.dom.url), msg.mode ?? DEFAULT_BRIEF_MODE, cfg.provider),
           async (): Promise<BriefResponse> => {
         try {
-          const { apiKey, model, sellerProfile } = await getSettings();
           const brief = await generateBrief(
-            apiKey,
-            model,
+            cfg.apiKey,
+            cfg.model,
             msg.signals,
             msg.detections,
             msg.news,
-            sellerProfile,
+            cfg.sellerProfile,
             msg.hiring,
             msg.mode,
             SALVAGE_DEPS,
+            cfg.provider,
           );
           // Cache the completed brief per domain (best-effort).
           const domain = domainFor(msg.signals.dom.url);
@@ -516,47 +552,65 @@ export default defineBackground(() => {
             return { ok: false, error: e instanceof Error ? e.message : String(e) };
           }
           },
-        )
-        .then(sendResponse);
+        );
+      })().then(sendResponse);
       return true;
     }
     if (msg.type === 'REGENERATE_SECTION') {
       // In-flight dedupe (opt-002): a duplicate message joins
       // the running regeneration — one API call, one persist.
-      handlerInFlight
-        .run(
+      // The orchestration receives the ACTIVE provider's
+      // config (ak-002): its getSettings resolves to that
+      // provider's key/model, and its regenerate adapter
+      // appends the provider to every section call.
+      (async () => {
+        const cfg = await generationConfig();
+        return handlerInFlight.run(
           generationKey.section(
             domainFor(msg.signals.dom.url),
             msg.section,
             briefModeOf(msg.brief) ?? DEFAULT_BRIEF_MODE,
+            cfg.provider,
           ),
           () =>
             runSectionRegeneration(msg, {
-              getSettings,
-              regenerate: regenerateBriefSection,
+              getSettings: async () => ({
+                apiKey: cfg.apiKey,
+                model: cfg.model,
+                sellerProfile: cfg.sellerProfile,
+              }),
+              regenerate: (apiKey, model, existing, section, signals, detections, news, seller, hiring, mode) =>
+                regenerateBriefSection(apiKey, model, existing, section, signals, detections, news, seller, hiring, mode, cfg.provider),
               listSaved: listSavedBriefs,
               persist: persistGeneratedBrief,
             }),
-        )
-        .then(sendResponse);
+        );
+      })().then(sendResponse);
       return true;
     }
     if (msg.type === 'REGENERATE_ALL_SECTIONS') {
-      handlerInFlight
-        .run(
+      (async () => {
+        const cfg = await generationConfig();
+        return handlerInFlight.run(
           generationKey.allSections(
             domainFor(msg.signals.dom.url),
             briefModeOf(msg.brief) ?? DEFAULT_BRIEF_MODE,
+            cfg.provider,
           ),
           () =>
             runBatchRegeneration(msg, {
-              getSettings,
-              regenerateAll: regenerateAllSections,
+              getSettings: async () => ({
+                apiKey: cfg.apiKey,
+                model: cfg.model,
+                sellerProfile: cfg.sellerProfile,
+              }),
+              regenerateAll: (apiKey, model, existing, signals, detections, news, seller, hiring, mode) =>
+                regenerateAllSections(apiKey, model, existing, signals, detections, news, seller, hiring, mode, cfg.provider),
               listSaved: listSavedBriefs,
               persist: persistGeneratedBrief,
             }),
-        )
-        .then(sendResponse);
+        );
+      })().then(sendResponse);
       return true;
     }
     if (msg.type === 'GENERATE_OUTREACH') {

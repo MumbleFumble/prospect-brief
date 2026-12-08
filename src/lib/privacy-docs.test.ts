@@ -25,6 +25,11 @@ const storeListing = read('docs/store-listing.md');
 /** External destinations the code sends data to (fetch call sites). */
 const DESTINATION_HOSTS = [
   'api.anthropic.com',
+  // ak-002: the two additional generation providers, named
+  // in the policy as conditional destinations (only when
+  // selected as the active provider).
+  'api.openai.com',
+  'generativelanguage.googleapis.com',
   'news.google.com',
   'boards-api.greenhouse.io',
   'api.lever.co',

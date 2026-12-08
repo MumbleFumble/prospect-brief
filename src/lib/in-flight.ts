@@ -54,8 +54,15 @@ export const libraryInFlight: InFlightRegistry = createInFlightRegistry();
 
 /** Dedupe keys: account (domain) + generation kind + section + mode. */
 export const generationKey = {
-  full: (domain: string, mode: string) => `full:${domain}:${mode}`,
-  section: (domain: string, section: string, mode: string) =>
-    `section:${domain}:${section}:${mode}`,
-  allSections: (domain: string, mode: string) => `all:${domain}:${mode}`,
+  // The provider is part of every key (ak-002): a generation
+  // in flight for one provider must never be joined by a call
+  // for another — the joined result would carry the wrong
+  // provider's output. Defaults to 'anthropic' (the pre-ak-002
+  // behaviour) for callers that do not thread a provider.
+  full: (domain: string, mode: string, provider: string = 'anthropic') =>
+    `full:${domain}:${mode}:${provider}`,
+  section: (domain: string, section: string, mode: string, provider: string = 'anthropic') =>
+    `section:${domain}:${section}:${mode}:${provider}`,
+  allSections: (domain: string, mode: string, provider: string = 'anthropic') =>
+    `all:${domain}:${mode}:${provider}`,
 };
