@@ -28,6 +28,11 @@ import {
 } from '../lib/batch';
 import { generateBrief, generateBriefWithSignals, type SalvageDeps } from '../lib/brief';
 import { createInFlightRegistry, generationKey } from '../lib/in-flight';
+import {
+  clearInFlightRun,
+  reconcileInFlightRuns,
+  startInFlightRun,
+} from '../lib/in-flight-runs';
 import { DEFAULT_BRIEF_MODE, briefModeOf, type BriefModeId } from '../lib/modes';
 import {
   regenerateAllSections,
@@ -508,9 +513,19 @@ export default defineBackground(() => {
       // DIFFERENT provider never joins this generation.
       (async () => {
         const cfg = await generationConfig();
+        const key = generationKey.full(domainFor(msg.signals.dom.url), msg.mode ?? DEFAULT_BRIEF_MODE, cfg.provider);
         return handlerInFlight.run(
-          generationKey.full(domainFor(msg.signals.dom.url), msg.mode ?? DEFAULT_BRIEF_MODE, cfg.provider),
+          key,
           async (): Promise<BriefResponse> => {
+        // Persist the in-flight run record BEFORE the API
+        // call (opt-004); cleared on every exit path below.
+        await startInFlightRun({
+          key,
+          kind: 'full',
+          domain: domainFor(msg.signals.dom.url),
+          mode: msg.mode ?? DEFAULT_BRIEF_MODE,
+          provider: cfg.provider,
+        }).catch(() => {});
         try {
           const brief = await generateBrief(
             cfg.apiKey,
@@ -550,6 +565,8 @@ export default defineBackground(() => {
             return { ok: true, brief, changes };
           } catch (e) {
             return { ok: false, error: e instanceof Error ? e.message : String(e) };
+          } finally {
+            await clearInFlightRun(key).catch(() => {});
           }
           },
         );
@@ -565,15 +582,23 @@ export default defineBackground(() => {
       // appends the provider to every section call.
       (async () => {
         const cfg = await generationConfig();
-        return handlerInFlight.run(
-          generationKey.section(
-            domainFor(msg.signals.dom.url),
-            msg.section,
-            briefModeOf(msg.brief) ?? DEFAULT_BRIEF_MODE,
-            cfg.provider,
-          ),
-          () =>
-            runSectionRegeneration(msg, {
+        const key = generationKey.section(
+          domainFor(msg.signals.dom.url),
+          msg.section,
+          briefModeOf(msg.brief) ?? DEFAULT_BRIEF_MODE,
+          cfg.provider,
+        );
+        return handlerInFlight.run(key, async () => {
+          await startInFlightRun({
+            key,
+            kind: 'section',
+            domain: domainFor(msg.signals.dom.url),
+            section: msg.section,
+            mode: briefModeOf(msg.brief) ?? DEFAULT_BRIEF_MODE,
+            provider: cfg.provider,
+          }).catch(() => {});
+          try {
+            return await runSectionRegeneration(msg, {
               getSettings: async () => ({
                 apiKey: cfg.apiKey,
                 model: cfg.model,
@@ -583,22 +608,32 @@ export default defineBackground(() => {
                 regenerateBriefSection(apiKey, model, existing, section, signals, detections, news, seller, hiring, mode, cfg.provider),
               listSaved: listSavedBriefs,
               persist: persistGeneratedBrief,
-            }),
-        );
+            });
+          } finally {
+            await clearInFlightRun(key).catch(() => {});
+          }
+        });
       })().then(sendResponse);
       return true;
     }
     if (msg.type === 'REGENERATE_ALL_SECTIONS') {
       (async () => {
         const cfg = await generationConfig();
-        return handlerInFlight.run(
-          generationKey.allSections(
-            domainFor(msg.signals.dom.url),
-            briefModeOf(msg.brief) ?? DEFAULT_BRIEF_MODE,
-            cfg.provider,
-          ),
-          () =>
-            runBatchRegeneration(msg, {
+        const key = generationKey.allSections(
+          domainFor(msg.signals.dom.url),
+          briefModeOf(msg.brief) ?? DEFAULT_BRIEF_MODE,
+          cfg.provider,
+        );
+        return handlerInFlight.run(key, async () => {
+          await startInFlightRun({
+            key,
+            kind: 'all-sections',
+            domain: domainFor(msg.signals.dom.url),
+            mode: briefModeOf(msg.brief) ?? DEFAULT_BRIEF_MODE,
+            provider: cfg.provider,
+          }).catch(() => {});
+          try {
+            return await runBatchRegeneration(msg, {
               getSettings: async () => ({
                 apiKey: cfg.apiKey,
                 model: cfg.model,
@@ -608,8 +643,11 @@ export default defineBackground(() => {
                 regenerateAllSections(apiKey, model, existing, signals, detections, news, seller, hiring, mode, cfg.provider),
               listSaved: listSavedBriefs,
               persist: persistGeneratedBrief,
-            }),
-        );
+            });
+          } finally {
+            await clearInFlightRun(key).catch(() => {});
+          }
+        });
       })().then(sendResponse);
       return true;
     }
@@ -666,6 +704,17 @@ export default defineBackground(() => {
         .catch((e) =>
           sendResponse({ ok: false, error: e instanceof Error ? e.message : String(e) }),
         );
+      return true;
+    }
+    if (msg.type === 'GET_IN_FLIGHT_RUNS') {
+      // Reconcile (opt-004): persisted run records against
+      // THIS worker's live registry — the run's own liveness
+      // evidence. A record with no live run behind it was
+      // left by a dead context and is surfaced (once) as
+      // interrupted. Recovery issues no API call.
+      reconcileInFlightRuns((key) => handlerInFlight.inFlight(key))
+        .then((runs) => sendResponse(runs))
+        .catch(() => sendResponse({ inProgress: [], interrupted: [] }));
       return true;
     }
     if (msg.type === 'GET_BATCH_STATE') {

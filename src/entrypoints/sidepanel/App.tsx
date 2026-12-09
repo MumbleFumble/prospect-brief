@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { groupByCategory } from '../../detection/engine';
+import { domainFor } from '../../lib/cache';
+import type { InFlightRunRecord } from '../../lib/in-flight-runs';
 import type { Brief } from '../../lib/brief';
 import { freshnessVerdict } from '../../lib/freshness';
 import {
@@ -26,6 +28,7 @@ import type {
   BriefResponse,
   CollectResponse,
   Detection,
+  InFlightRunsResponse,
   NewsItem,
   OutreachResponse,
   PageSignals,
@@ -706,6 +709,11 @@ export default function App() {
   const [pickerMode, setPickerMode] = useState<BriefModeId>(DEFAULT_BRIEF_MODE);
   const pickerModeRef = useRef(pickerMode);
   pickerModeRef.current = pickerMode;
+  // In-flight run reconciliation (opt-004): a run left
+  // behind by a dead background context, surfaced once on
+  // open — never silently re-run.
+  const [interruptedRun, setInterruptedRun] = useState<InFlightRunRecord | null>(null);
+  const [liveRunRunning, setLiveRunRunning] = useState(false);
 
   const generate = useCallback(
     async (
@@ -952,11 +960,35 @@ export default function App() {
           hiring: res.hiring,
         });
 
+        // Reconcile in-flight runs (opt-004) BEFORE deciding
+        // to generate: a persisted record tells us whether a
+        // generation for this domain is still genuinely
+        // running in the background (the auto-generate below
+        // then JOINS it — no second paid call) or was left
+        // behind by a dead context (interrupted: surface it,
+        // and do NOT auto-generate — recovery never re-fires
+        // a paid call; the user decides).
+        const domain = domainFor(res.signals.dom.url);
+        const runs = (await chrome.runtime
+          .sendMessage({ type: 'GET_IN_FLIGHT_RUNS' })
+          .catch(() => null)) as InFlightRunsResponse | null;
+        if (cancelled) return;
+        const interruptedFull = runs?.interrupted.find((r) => r.domain === domain && r.kind === 'full');
+        const interruptedOther = runs?.interrupted.find((r) => r.domain === domain && r.kind !== 'full');
+        if (interruptedFull) setInterruptedRun(interruptedFull);
+        else if (interruptedOther) setInterruptedRun(interruptedOther);
+        const liveFull = runs?.inProgress.find((r) => r.domain === domain && r.kind === 'full');
+        if (liveFull && res.cachedBrief) setLiveRunRunning(true);
+
         // Use the cached brief if fresh; otherwise generate in
         // the mode selected at load time (the ref keeps this
-        // effect from re-running when the picker changes).
+        // effect from re-running when the picker changes). An
+        // interrupted full generation suppresses the
+        // auto-generate: the notice offers the button instead.
         if (res.cachedBrief) {
           setBriefStatus({ kind: 'ready', brief: res.cachedBrief, cachedAt: res.cachedAt });
+        } else if (interruptedFull) {
+          setBriefStatus({ kind: 'idle' });
         } else {
           await generate(
             res.signals,
@@ -1013,6 +1045,52 @@ export default function App() {
               Refresh
             </button>
           </p>
+          {interruptedRun && (
+            <div role="alert" className="no-print">
+              <p>
+                <strong>Generation interrupted.</strong> The extension restarted before{' '}
+                {interruptedRun.kind === 'full'
+                  ? 'a generation'
+                  : interruptedRun.kind === 'section'
+                    ? `regeneration of the ${interruptedRun.section} section`
+                    : 'regeneration of all sections'}{' '}
+                for this site finished, so it did not complete — and it has not been re-run
+                automatically.{' '}
+                {briefStatus.kind === 'ready'
+                  ? 'The saved brief is unchanged; its sections are intact, and you can regenerate any section or run a fresh generation whenever you are ready.'
+                  : 'Nothing was generated. Start a generation whenever you are ready.'}
+              </p>
+              <p>
+                {briefStatus.kind !== 'ready' && briefStatus.kind !== 'loading' && (
+                  <>
+                    <button
+                      onClick={() => {
+                        setInterruptedRun(null);
+                        void generate(
+                          status.signals,
+                          status.detections,
+                          status.news,
+                          status.hiring,
+                          pickerModeRef.current,
+                        );
+                      }}
+                    >
+                      Generate now
+                    </button>{' '}
+                  </>
+                )}
+                <button className="link" onClick={() => setInterruptedRun(null)}>
+                  Dismiss
+                </button>
+              </p>
+            </div>
+          )}
+          {liveRunRunning && briefStatus.kind === 'ready' && (
+            <p className="no-print">
+              A generation for this site is still running in the background — Refresh in a
+              moment to see the new brief.
+            </p>
+          )}
           {briefStatus.kind === 'ready' && (
             <p className="toolbar no-print">
               <button onClick={copyMarkdown} aria-keyshortcuts="c">

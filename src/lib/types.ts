@@ -98,6 +98,7 @@ export type CollectRequest =
       modes?: Record<string, BriefModeId>;
     }
   | { type: 'GET_BATCH_STATE' }
+  | { type: 'GET_IN_FLIGHT_RUNS' }
   | { type: 'GET_RUN_SUMMARY' }
   | { type: 'RETRY_BATCH' }
   | { type: 'REFRESH_WATCH_BADGE' }
@@ -114,6 +115,7 @@ export interface Detection {
 
 import type { Brief } from './brief';
 import type { BriefChange } from './diff';
+import type { InFlightRunRecord } from './in-flight-runs';
 import type { BriefModeId } from './modes';
 import type { BriefSectionKey } from './regenerate';
 import type { HiringSignals } from './hiring';
@@ -126,6 +128,17 @@ export interface NewsItem {
   link: string;
   pubDate: string | null;
   source: string | null;
+}
+
+/**
+ * Response to GET_IN_FLIGHT_RUNS (opt-004): the persisted
+ * run records reconciled against the background's live
+ * registry — genuinely in-progress runs vs runs left behind
+ * by a dead context (interrupted, surfaced exactly once).
+ */
+export interface InFlightRunsResponse {
+  inProgress: InFlightRunRecord[];
+  interrupted: InFlightRunRecord[];
 }
 
 /** Response carrying signals, detections, news, and possibly a cached brief. */
